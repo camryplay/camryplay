@@ -1,0 +1,265 @@
+package com.camry.play.ui
+
+import android.view.Gravity
+import android.view.View
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.camry.play.Car
+import com.camry.play.MainActivity
+import com.camry.play.Probes
+import com.camry.play.R
+
+private val TABS = arrayOf("车机状态", "导航 → HUD", "音乐 → 仪表")
+
+/** 调试：三个标签页，不连手机也能各自验证。 */
+fun debugPage(a: MainActivity): Page {
+    val tabs = Segmented(a, TABS, a.debugTab) {
+        a.debugTab = it
+        a.show(a.page)
+    }
+    val body = when (a.debugTab) {
+        1 -> hudTab(a)
+        2 -> musicTab(a)
+        else -> statusTab(a)
+    }
+    return Page(body, tabs)
+}
+
+private fun clockNow(): String = StringBuilder(12).also { com.camry.play.Logs.clock(it, System.currentTimeMillis()) }.substring(0, 8)
+
+// ---------------------------------------------------------------- 车机状态
+
+private fun statusTab(a: MainActivity): View {
+    val c = Theme.c
+    val body = a.col()
+    val dots = arrayOfNulls<View>(Probes.all.size)
+    val values = arrayOfNulls<TextView>(Probes.all.size)
+    val cols = a.row(64, Gravity.TOP)
+    val half = (Probes.all.size + 1) / 2
+    for (k in 0..1) {
+        val col = a.col()
+        val from = k * half
+        for (i in from until minOf(from + half, Probes.all.size)) {
+            if (i > from) col.line()
+            val r = a.row(14)
+            dots[i] = r.add(View(a), 12, 12)
+            r.add(a.label(Probes.all[i].name, 24))
+            values[i] = r.add(a.label("", 22, c.mu), 0, WRAP, 1f)
+            values[i]!!.gravity = Gravity.END
+            col.add(r, MATCH, 68)
+        }
+        cols.add(col, 0, WRAP, 1f)
+    }
+    body.add(cols, MATCH, WRAP)
+    body.space()
+    val foot = a.row()
+    val summary = foot.add(a.label("", 22, c.mu, 500), 0, WRAP, 1f)
+
+    fun show(time: String?) {
+        var ok = 0
+        var bad = 0
+        for (i in Probes.all.indices) {
+            val r = Probes.all[i].result
+            val k = r[0]
+            if (k == '+') ok++ else if (k == '-') bad++
+            dots[i]!!.background = box(if (k == '+') c.ok else if (k == '-') c.bad else c.off, a.dp(6).toFloat())
+            values[i]!!.text = r.substring(1)
+        }
+        val later = Probes.all.size - ok - bad
+        summary.text = if (time == null) "检测中" else
+            "$ok 项正常" + (if (bad > 0) " · $bad 项异常" else "") + (if (later > 0) " · $later 项未接入" else "") + " · $time"
+        summary.setTextColor(if (time == null) c.mu else if (bad > 0) c.bad else c.ok)
+    }
+
+    fun test() {
+        show(null)
+        Thread({
+            Probes.run()
+            body.post { if (body.isAttachedToWindow) show(clockNow()) }
+        }, "probe").start()
+    }
+    foot.add(a.btn("重新检测", R.drawable.ic_pulse) { test() }, WRAP, 64)
+    body.add(foot, MATCH, 68)
+    body.whileAttached({ test() }, {})
+    return body
+}
+
+// ---------------------------------------------------------------- 导航 → HUD
+
+private val TURN_ICONS = intArrayOf(
+    R.drawable.ic_tleft, R.drawable.ic_tright, R.drawable.ic_tstraight, R.drawable.ic_tuturn, R.drawable.ic_tround, R.drawable.ic_tflag,
+)
+private val ROADS = arrayOf("中山北路", "延安高架路", "内环高架", "人民大道")
+
+private fun hudTab(a: MainActivity): View {
+    val c = Theme.c
+    var turn = 0
+    var distance = 350
+    var road = 0
+
+    // 右边：最近一次发出去的内容和结果。
+    val right = a.col()
+    right.add(a.label("最近发送", 20, c.mu))
+    val pv = a.row(20)
+    val pIcon = pv.add(a.icon(TURN_ICONS[0]), 72, 72)
+    val pt = a.col(2)
+    val pd = a.row(6, Gravity.BOTTOM)
+    val pDist = pd.add(a.label("", 56, weight = 500))
+    pd.add(a.label("米", 22, c.mu), mb = 6)
+    pt.add(pd)
+    val pText = pt.add(a.label("", 24, weight = 500))
+    pv.add(pt)
+    right.add(pv, MATCH, WRAP, mt = 18)
+    pv.visibility = View.INVISIBLE
+    val result = right.add(a.label("还没有发送过", 22, c.mu, 500), MATCH, WRAP, mt = 22)
+    right.space()
+    right.line()
+    val fields = right.add(a.label("", 18, c.mu), MATCH, WRAP, mt = 18)
+    fields.typeface = android.graphics.Typeface.MONOSPACE
+    fields.maxLines = 4
+    fields.setLineSpacing(a.dp(8).toFloat(), 1f)
+
+    fun sent(error: String?, cleared: Boolean) {
+        val exit = if (turn == Car.ROUNDABOUT) 1 else 0
+        if (!cleared) {
+            pv.visibility = View.VISIBLE
+            pIcon.setImageResource(TURN_ICONS[turn])
+            pDist.text = distance.toString()
+            pText.text = Car.TURNS[turn] + " · " + ROADS[road]
+            fields.text = "转向      ${Car.TURNS[turn]}\n距离      $distance\n路名      ${ROADS[road]}\n环岛出口  $exit"
+        }
+        val what = if (cleared) "清除" else "发送"
+        result.text = if (error == null) "${what}成功 · ${clockNow()}" else "${what}失败：$error"
+        result.setTextColor(if (error == null) c.ok else c.bad)
+    }
+
+    // 左边：选转向、距离、路名，然后发送。
+    val left = a.col()
+    val cells = ArrayList<View>()
+    fun paint() {
+        for (i in cells.indices) {
+            val cell = cells[i] as LinearLayout
+            val on = i == turn
+            cell.background = a.pressable(if (on) c.sel else c.ctl)
+            (cell.getChildAt(0) as ImageView).setColorFilter(if (on) c.selTx else c.tx)
+            val t = cell.getChildAt(1) as TextView
+            t.setTextColor(if (on) c.selTx else c.tx)
+            t.typeface = weight(if (on) 600 else 400)
+        }
+    }
+    for (i in Car.TURNS.indices) {
+        val cell = a.row(10, Gravity.CENTER)
+        cell.add(a.icon(TURN_ICONS[i]), 28, 28)
+        cell.add(a.label(Car.TURNS[i], 22))
+        cell.setOnClickListener {
+            turn = i
+            paint()
+        }
+        cells.add(cell)
+    }
+    paint()
+    left.add(a.grid(3, 8, 76, cells), MATCH, WRAP)
+    val dRow = a.row()
+    dRow.add(a.label("距离", 24), 0, WRAP, 1f)
+    dRow.add(Stepper(a, distance, "米", 50, 2000, 50) { distance = it })
+    left.add(View(a), MATCH, 20)
+    left.line()
+    left.add(dRow, MATCH, 80)
+    left.line()
+    val nRow = a.row(8)
+    nRow.add(a.label("路名", 24), 0, WRAP, 1f)
+    val name = nRow.add(a.label(ROADS[0], 24, weight = 500))
+    nRow.add(a.icon(R.drawable.ic_cr, c.mu), 22, 22)
+    nRow.setOnClickListener {
+        road = (road + 1) % ROADS.size
+        name.text = ROADS[road]
+    }
+    left.add(nRow, MATCH, 80)
+    // 发送按钮跟在输入项下面，不放到屏幕底部中间。
+    val acts = a.row(10)
+    acts.add(a.btn("发送到 HUD", 0, Btn.PRI) {
+        sent(Car.sendTurn(turn, distance, ROADS[road], if (turn == Car.ROUNDABOUT) 1 else 0), false)
+    }, 0, 68, 1f)
+    acts.add(a.btn("清除") { sent(Car.clearTurn(), true) }, WRAP, 68).setPadding(a.dp(32), 0, a.dp(32), 0)
+    left.add(acts, MATCH, WRAP, mt = 24)
+
+    val body = a.row(64, Gravity.FILL_VERTICAL)
+    body.add(left, 500, MATCH)
+    body.add(right, 0, MATCH, 1f)
+    return body
+}
+
+// ---------------------------------------------------------------- 音乐 → 仪表
+
+private val KEYS = arrayOf("上一首", "下一首", "播放暂停")
+private val KEY_ICONS = intArrayOf(R.drawable.ic_prev, R.drawable.ic_next, R.drawable.ic_play)
+private val SAMPLE = arrayOf("海边的周末", "木吉他合集", "夏日公路")
+
+private fun musicTab(a: MainActivity): View {
+    val c = Theme.c
+    val left = a.col()
+    left.add(a.label("测试曲目", 20, c.mu), MATCH, 36)
+    val names = arrayOf("歌名", "歌手", "专辑")
+    for (i in names.indices) {
+        if (i > 0) left.line()
+        val r = a.row()
+        r.add(a.label(names[i], 22, c.mu), 0, WRAP, 1f)
+        r.add(a.label(SAMPLE[i], 24, weight = 500))
+        left.add(r, MATCH, 76)
+    }
+    val result = a.label("", 20, c.mu, 500)
+    left.add(a.btn("发送到仪表", 0, Btn.PRI) {
+        val e = Car.sendTrack(SAMPLE[0], SAMPLE[1], SAMPLE[2])
+        result.text = if (e == null) "发送成功 · ${clockNow()}" else "发送失败：$e"
+        result.setTextColor(if (e == null) c.ok else c.bad)
+    }, MATCH, 68, mt = 24)
+    left.add(result, MATCH, WRAP, mt = 14)
+
+    val right = a.col()
+    right.add(a.label("方向盘按键", 20, c.mu), MATCH, 36)
+    val cells = ArrayList<View>()
+    for (i in KEYS.indices) {
+        val cell = a.col(4, Gravity.CENTER)
+        cell.add(a.icon(KEY_ICONS[i], c.mu), 28, 28)
+        cell.add(a.label(KEYS[i], 19, c.mu))
+        cells.add(cell)
+    }
+    right.add(a.grid(3, 8, 88, cells), MATCH, WRAP)
+    val last = right.add(a.label("", 20, c.mu, 500), MATCH, WRAP, mt = 14)
+    right.add(View(a), MATCH, 28)
+    right.line()
+    right.add(a.label("正在播放", 20, c.mu), MATCH, WRAP, mt = 22)
+    val playing = right.add(a.label("", 26, weight = 500), MATCH, WRAP, mt = 8)
+    val by = right.add(a.label("", 20, c.mu), MATCH, WRAP)
+    right.space()
+    right.add(a.label("仪表仅显示文字", 20, c.mu))
+
+    fun show() {
+        for (i in cells.indices) {
+            val cell = cells[i] as LinearLayout
+            val on = i == Car.key
+            cell.background = box(if (on) c.sel else c.ctl, a.dp(10).toFloat())
+            (cell.getChildAt(0) as ImageView).setColorFilter(if (on) c.selTx else c.mu)
+            val t = cell.getChildAt(1) as TextView
+            t.setTextColor(if (on) c.selTx else c.mu)
+            t.typeface = weight(if (on) 600 else 400)
+        }
+        if (Car.key < 0) {
+            last.text = "还没有收到按键"
+            last.setTextColor(c.mu)
+        } else {
+            last.text = "最近：" + KEYS[Car.key] + " · " + StringBuilder(12).also { com.camry.play.Logs.clock(it, Car.keyAt) }.substring(0, 8)
+            last.setTextColor(c.ok)
+        }
+        playing.text = if (Car.title.isEmpty()) "没有在播放" else Car.title
+        by.text = if (Car.title.isEmpty()) "" else Car.artist + " · " + Car.album
+    }
+
+    val onKey = Runnable { show() }
+    val body = a.row(64, Gravity.FILL_VERTICAL)
+    body.add(left, 500, MATCH)
+    body.add(right, 0, MATCH, 1f)
+    body.whileAttached({ Car.onKey = onKey; show() }, { Car.onKey = null })
+    return body
+}

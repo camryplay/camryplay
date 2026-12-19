@@ -1,0 +1,98 @@
+package com.camry.play.ui
+
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AbsListView
+import android.widget.BaseAdapter
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import com.camry.play.LogRing
+import com.camry.play.Logs
+import com.camry.play.MainActivity
+import com.camry.play.Prefs
+import com.camry.play.R
+
+private const val SHOWN = 400
+
+/** 日志：一条按时间排的流。核心 / 全部的切换只在调试模式开着时有。 */
+fun logPage(a: MainActivity): Page {
+    val c = Theme.c
+    val debug = Prefs.on(Prefs.DEBUG)
+    var coreOnly = true
+    var paused = false
+    val cur = LogRing.Cursor(SHOWN)
+    val sb = StringBuilder(16)
+
+    val adapter = object : BaseAdapter() {
+        override fun getCount() = cur.count
+        override fun getItem(i: Int) = null
+        override fun getItemId(i: Int) = i.toLong()
+        override fun getView(i: Int, old: View?, parent: ViewGroup): View {
+            val r = old as LinearLayout? ?: a.row().apply {
+                add(a.label("", 19, c.mu).apply { typeface = Typeface.MONOSPACE }, 160, WRAP)
+                add(a.icon(R.drawable.ic_warn, c.warn), 20, 20, mr = 8)
+                add(a.label("", 22), 0, WRAP, 1f)
+                layoutParams = AbsListView.LayoutParams(MATCH, a.dp(47))
+            }
+            sb.setLength(0)
+            Logs.clock(sb, cur.time[i])
+            (r.getChildAt(0) as TextView).text = sb
+            val tone = cur.tone[i].toInt()
+            r.getChildAt(1).visibility = if (tone == Logs.WARN) View.VISIBLE else View.GONE
+            val t = r.getChildAt(2) as TextView
+            t.text = cur.text[i]
+            t.setTextColor(if (tone == Logs.WARN) c.warn else if (tone == Logs.OK) c.ok else c.tx)
+            return r
+        }
+    }
+    val list = ListView(a)
+    list.divider = ColorDrawable(c.ln)
+    list.dividerHeight = maxOf(1, a.dp(1))
+    list.selector = ColorDrawable(0)
+    list.isVerticalScrollBarEnabled = false
+    list.transcriptMode = AbsListView.TRANSCRIPT_MODE_NORMAL
+    list.adapter = adapter
+
+    val counts = a.label("", 20, c.mu)
+    fun load() {
+        val ring = if (coreOnly) Logs.core else Logs.all
+        cur.from = ring.seq - SHOWN
+        ring.read(cur)
+        adapter.notifyDataSetChanged()
+        counts.text = if (debug) "核心 ${Logs.core.seq} 行 · 全部 ${Logs.all.seq} 行" else "开启后记录全部日志，可导出"
+    }
+    val onLog = Runnable { if (!paused) load() }
+
+    val body = a.col()
+    body.add(list, MATCH, 0, 1f)
+    val foot = a.row()
+    foot.add(a.label("调试模式", 22, c.mu))
+    foot.add(a.toggle(Prefs.DEBUG), ml = 14)
+    foot.add(counts, 0, WRAP, 1f, ml = 24)
+    val pause = a.btn("暂停", R.drawable.ic_pause)
+    pause.setOnClickListener {
+        paused = !paused
+        pause.set(if (paused) "继续" else "暂停", if (paused) R.drawable.ic_play else R.drawable.ic_pause)
+        if (!paused) load()
+    }
+    foot.add(pause, WRAP, 60)
+    if (debug) foot.add(a.btn("导出", R.drawable.ic_export) { a.openOverlay(::exportSheet) }, WRAP, 60, ml = 8)
+    foot.add(a.btn("清空", R.drawable.ic_trash) { Logs.clear() }, WRAP, 60, ml = 8)
+    body.add(foot, MATCH, 68, mt = 8)
+
+    body.whileAttached({
+        Logs.onChange = onLog
+        load()
+        list.setSelection(adapter.count - 1)
+    }, { Logs.onChange = null })
+
+    val pick = if (!debug) null else Segmented(a, arrayOf("核心", "全部"), 0) {
+        coreOnly = it == 0
+        load()
+        list.setSelection(adapter.count - 1)
+    }
+    return Page(body, pick)
+}

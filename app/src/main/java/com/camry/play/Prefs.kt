@@ -1,0 +1,67 @@
+package com.camry.play
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** 一项设置：键名和默认值。开关用 0 / 1。 */
+class Pref(val key: String, val def: Int)
+
+/** 全部设置。值都是整数，读的是 SharedPreferences 自己的内存缓存，写是异步落盘。 */
+object Prefs {
+    val APPEARANCE = Pref("appearance", 0)     // 0 自动（跟车灯） 1 白天 2 黑夜
+    val UI_SIZE = Pref("ui_size", 1)           // 0 小 1 中 2 大，重新连接后生效
+    val FPS = Pref("fps", 1)                   // 0 = 30 帧 1 = 60 帧
+    val HUD = Pref("hud", 1)                   // HUD 转向提示
+    val WHEEL = Pref("wheel", 1)               // 方向盘切歌
+    val AUTO_CONNECT = Pref("auto_connect", 1)
+    val AUTO_START = Pref("auto_start", 1)
+    val METER_TRACK = Pref("meter_track", 1)   // 仪表曲目
+    val VOICE_KEY = Pref("voice_key", 0)       // 0 Siri 1 车机语音
+    val DUCK = Pref("duck", 1)                 // 播报降音
+    val TOP_BAR = Pref("top_bar", 0)
+    val BOTTOM_BAR = Pref("bottom_bar", 0)
+    val BAND = Pref("band", 0)                 // 0 = 5 GHz 1 = 2.4 GHz
+    val SPEED = Pref("speed", 1)               // 取不到车速时用：0 慢 30 / 1 中 60 / 2 快 100
+    val DEBUG = Pref("debug", 0)               // 调试模式：记录全部日志，可导出
+
+    /** 四档车速各自的提前距离（米）：40 以下、40–80、80–120、120 以上。 */
+    val LEAD = arrayOf(Pref("lead0", 150), Pref("lead1", 300), Pref("lead2", 600), Pref("lead3", 1000))
+    val SPEEDS = intArrayOf(30, 60, 100)
+
+    private lateinit var sp: SharedPreferences
+    private val listeners = ArrayList<(Pref) -> Unit>()
+
+    fun init(context: Context) {
+        sp = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    }
+
+    operator fun get(p: Pref): Int = sp.getInt(p.key, p.def)
+
+    fun on(p: Pref): Boolean = get(p) != 0
+
+    operator fun set(p: Pref, v: Int) {
+        if (get(p) == v) return
+        sp.edit().putInt(p.key, v).apply()
+        for (i in listeners.indices) listeners[i](p)
+    }
+
+    /** 上一次完整连接的四段用时（毫秒），重启后还在。 */
+    fun loadTimes(out: IntArray) {
+        for (i in out.indices) out[i] = sp.getInt("time$i", 0)
+    }
+
+    fun saveTimes(ms: IntArray) {
+        val e = sp.edit()
+        for (i in ms.indices) e.putInt("time$i", ms[i])
+        e.apply()
+    }
+
+    /** 只在主线程调用。 */
+    fun listen(l: (Pref) -> Unit) {
+        listeners.add(l)
+    }
+
+    fun unlisten(l: (Pref) -> Unit) {
+        listeners.remove(l)
+    }
+}

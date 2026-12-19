@@ -1,0 +1,284 @@
+package com.camry.play.ui
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.Environment
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import com.camry.play.Link
+import com.camry.play.Logs
+import com.camry.play.MainActivity
+import com.camry.play.Phone
+import com.camry.play.Prefs
+import com.camry.play.R
+import com.camry.play.Session
+import com.camry.play.ThreeFinger
+import java.io.File
+import java.io.FileOutputStream
+
+// ---------------------------------------------------------------- 切换手机
+
+fun phonesSheet(a: MainActivity): View {
+    val c = Theme.c
+    val body = a.col()
+    body.add(a.label("切换手机", 34, weight = 500), mb = 14)
+    if (Link.phones.isEmpty()) {
+        body.add(a.label("还没有配对过的手机", 22, c.mu).apply { gravity = Gravity.CENTER_VERTICAL }, MATCH, 88)
+    }
+    for (i in Link.phones.indices) {
+        val p = Link.phones[i]
+        val current = Session.state == Session.CONNECTED && p.name == Session.phone
+        if (i > 0) body.line()
+        val r = a.row(16)
+        r.add(a.icon(R.drawable.ic_phone), 30, 30)
+        val t = a.col()
+        t.add(a.label(p.name, 24, weight = 500))
+        t.add(a.label(if (current) "无线 · 已连接" else used(p), 20, c.mu))
+        r.add(t, 0, WRAP, 1f)
+        if (current) {
+            r.add(a.label("当前", 20, c.selTx, 600), mr = 16)
+        } else {
+            r.add(a.btn("连接", 0, Btn.CTL2) {
+                Link.connect(p)
+                a.closeOverlay()
+            }, WRAP, 56)
+        }
+        val del = FrameLayout(a)
+        del.background = a.pressable(c.ctl2)
+        del.put(a.icon(R.drawable.ic_trash), 24, 24, Gravity.CENTER)
+        del.setOnClickListener {
+            Link.forget(p)
+            a.openOverlay(::phonesSheet)
+        }
+        r.add(del, 64, 56)
+        body.add(r, MATCH, 88)
+    }
+    body.line()
+    val foot = a.row()
+    foot.add(a.btn("配对新手机", R.drawable.ic_plus, Btn.CTL2) { a.openOverlay(::pairSheet) }, WRAP, 64)
+    foot.space()
+    foot.add(a.btn("完成", 0, Btn.PRI) { a.closeOverlay() }, WRAP, 64).setPadding(a.dp(48), 0, a.dp(48), 0)
+    body.add(foot, MATCH, WRAP, mt = 24)
+    return a.modal(720, body)
+}
+
+private fun used(p: Phone): String {
+    val days = (System.currentTimeMillis() - p.lastUsed) / 86400000
+    return if (days <= 0) "今天用过" else "$days 天前用过"
+}
+
+// ---------------------------------------------------------------- 配对新手机
+
+fun pairSheet(a: MainActivity): View {
+    val c = Theme.c
+    val body = a.col()
+    body.add(a.label("配对新手机", 34, weight = 500))
+    body.add(a.label("在手机「设置 › 蓝牙」里选择下面的名称", 20, c.mu), mt = 8, mb = 18)
+    body.line()
+    val name = a.row()
+    name.add(a.label("车机名称", 22, c.mu), 0, WRAP, 1f)
+    name.add(a.label(Link.CAR_NAME, 30, weight = 500))
+    body.add(name, MATCH, 84)
+    body.line()
+    val code = a.row()
+    code.add(a.col(2).apply {
+        add(a.label("配对码", 22, c.mu))
+        add(a.label("与手机上显示的一致再确认", 20, c.mu))
+    }, 0, WRAP, 1f)
+    val has = Link.pairCode.isNotEmpty()
+    code.add(a.label(if (has) Link.pairCode else "等待手机发起", if (has) 44 else 24, if (has) c.tx else c.mu, 500).apply {
+        if (has) {
+            typeface = Typeface.MONOSPACE
+            letterSpacing = 0.05f
+        }
+    })
+    body.add(code, MATCH, 104)
+    body.line()
+    val foot = a.row()
+    foot.add(a.btn("取消", 0, Btn.CTL2) { a.closeOverlay() }, WRAP, 64).setPadding(a.dp(36), 0, a.dp(36), 0)
+    foot.space()
+    foot.add(a.btn("确认配对", 0, if (has) Btn.PRI else Btn.OFF) {
+        Link.confirmPair()
+        a.closeOverlay()
+    }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
+    body.add(foot, MATCH, WRAP, mt = 24)
+    return a.modal(720, body)
+}
+
+// ---------------------------------------------------------------- 日志 · 发到手机
+
+/** 手机连着车机热点时打开的地址。热点地址是我们自己定死的。 */
+const val SHARE_URL = "192.168.50.1:8080"
+
+/** "http://192.168.50.1:8080" 的二维码，25×25，一行一个数，高位在左。地址变了要重新生成。 */
+private val QR = intArrayOf(
+    0x1FD857F, 0x105D041, 0x175AB5D, 0x1749C5D, 0x175D05D, 0x1042041, 0x1FD557F, 0x9900, 0x13F3297, 0x835B9E, 0x15F3EF9,
+    0x109A29F, 0x4EB5C1, 0x1DB4232, 0x1E67B8F, 0x1426515, 0x1655DF6, 0x17712, 0x1FDBD59, 0x1051D11, 0x17553F8, 0x175586B,
+    0x1743417, 0x104B2F7, 0x1FDE749,
+)
+
+private class QrView(ctx: Context) : View(ctx) {
+    private val paint = Paint()
+
+    override fun onDraw(c: Canvas) {
+        c.drawColor(Color.WHITE)
+        paint.color = 0xFF111111.toInt()
+        val n = QR.size
+        val pad = width / 19f
+        val cell = (width - 2 * pad) / n
+        for (r in 0 until n) for (k in 0 until n) {
+            if (QR[r] shr (n - 1 - k) and 1 != 0) c.drawRect(pad + k * cell, pad + r * cell, pad + (k + 1) * cell, pad + (r + 1) * cell, paint)
+        }
+    }
+}
+
+fun exportSheet(a: MainActivity): View {
+    val c = Theme.c
+    val left = a.col(12, Gravity.CENTER_HORIZONTAL)
+    left.add(QrView(a), 249, 249)
+    left.add(a.label(SHARE_URL, 20).apply { typeface = Typeface.MONOSPACE })
+
+    val right = a.col()
+    right.add(a.label("发到手机", 34, weight = 500))
+    right.add(a.label("手机连着车机热点时扫码，或打开左侧地址", 20, c.mu), mt = 8, mb = 22)
+    for ((icon, text) in arrayOf(R.drawable.ic_export to "下载日志", R.drawable.ic_camera to "截取车机画面")) {
+        right.line()
+        val r = a.row(14)
+        r.add(a.icon(icon), 24, 24)
+        r.add(a.label(text, 24))
+        right.add(r, MATCH, 62)
+    }
+    right.space()
+    right.add(a.label("仅调试模式可用", 20, c.mu))
+
+    val top = a.row(40, Gravity.FILL_VERTICAL)
+    top.add(left)
+    top.add(right, 0, MATCH, 1f)
+    val body = a.col()
+    body.add(top, MATCH, WRAP)
+    val foot = a.row(16)
+    val note = a.label("", 20, c.mu)
+    foot.add(a.btn("存到 U 盘", R.drawable.ic_usb, Btn.CTL2) {
+        note.text = "正在保存"
+        Thread({
+            val msg = saveToUsb(a)
+            note.post { note.text = msg }
+        }, "export").start()
+    }, WRAP, 64)
+    foot.add(note, 0, WRAP, 1f)
+    foot.add(a.btn("完成", 0, Btn.PRI) { a.closeOverlay() }, WRAP, 64).setPadding(a.dp(48), 0, a.dp(48), 0)
+    body.add(foot, MATCH, WRAP, mt = 28)
+    return a.modal(800, body)
+}
+
+/** 把全部日志存到 U 盘上属于本应用的目录里。返回给用户看的一句话。 */
+private fun saveToUsb(ctx: Context): String {
+    val dir = ctx.getExternalFilesDirs(null).firstOrNull { it != null && Environment.isExternalStorageRemovable(it) }
+        ?: return "没有找到 U 盘"
+    return try {
+        val f = File(dir, "camryplay-log.txt")
+        FileOutputStream(f).use { Logs.dump(it, false) }
+        Logs.core("日志已存到 U 盘：${f.path}")
+        "已保存到 U 盘"
+    } catch (e: Exception) {
+        "保存失败：${e.message}"
+    }
+}
+
+// ---------------------------------------------------------------- 投屏中
+
+/**
+ * 投屏画面这一层。视频的 Surface 以后放在这里面。
+ * 三指下滑时调 [onQuick] 打开快捷面板。
+ */
+class Projection(ctx: Context, private val onQuick: () -> Unit) : FrameLayout(ctx) {
+    private val gesture = ThreeFinger(80 * ctx.resources.displayMetrics.density)
+
+    init {
+        setBackgroundColor(Color.BLACK)
+        isClickable = true
+    }
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        var y = 0f
+        val n = e.pointerCount
+        for (i in 0 until n) y += e.getY(i)
+        if (gesture.onTouch(e.actionMasked, n, y / n)) onQuick()
+        return true
+    }
+}
+
+/**
+ * 三指下滑的快捷面板。面板上没有导航按钮：点下面的投屏画面回到投屏，
+ * 回车机主页用车机自己的 Home 键，「全部设置」和断开连接回到应用。
+ */
+fun quickSheet(a: MainActivity): View {
+    val c = Theme.c
+    val f = FrameLayout(a)
+    // 面板以下整块都是回到投屏的按键，只盖一层很淡的遮罩。
+    val back = View(a)
+    back.setBackgroundColor(c.veil)
+    back.setOnClickListener { a.closeOverlay() }
+    f.put(back)
+
+    val sheet = a.col()
+    sheet.setBackgroundColor(c.bg)
+    sheet.setPadding(a.dp(48), a.dp(20), a.dp(48), a.dp(24))
+    sheet.isClickable = true
+    val cols = a.row(72, Gravity.TOP)
+    val l = a.col()
+    val r = a.col()
+    fun item(col: android.widget.LinearLayout, name: String, control: View, first: Boolean) {
+        if (!first) col.line()
+        val row = a.row()
+        row.add(a.label(name, 24), 0, WRAP, 1f)
+        row.add(control)
+        if (control is Toggle) row.setOnClickListener { control.performClick() }
+        col.add(row, MATCH, 80)
+    }
+    item(l, "外观", a.choice(Prefs.APPEARANCE, arrayOf("自动", "白天", "黑夜"), 92), true)
+    item(l, "HUD 转向提示", a.toggle(Prefs.HUD), false)
+    item(r, "界面大小", a.choice(Prefs.UI_SIZE, arrayOf("小", "中", "大"), 92), true)
+    item(r, "方向盘切歌", a.toggle(Prefs.WHEEL), false)
+    cols.add(l, 0, WRAP, 1f)
+    cols.add(r, 0, WRAP, 1f)
+    sheet.add(cols, MATCH, WRAP)
+    sheet.add(View(a), MATCH, 4)
+    sheet.line()
+
+    val foot = a.row(16)
+    foot.add(a.btn("全部设置", R.drawable.ic_sliders) {
+        a.hideProjection()
+        a.show(1)
+    }, WRAP, 64)
+    foot.space()
+    var armed = false
+    val hint = foot.add(a.label("3 秒后自动取消", 20, c.mu))
+    hint.visibility = View.GONE
+    val off = a.btn("断开连接", R.drawable.ic_power, Btn.DANGER)
+    val disarm = Runnable {
+        armed = false
+        hint.visibility = View.GONE
+        off.set("断开连接", R.drawable.ic_power, Btn.DANGER)
+    }
+    off.setOnClickListener {
+        off.removeCallbacks(disarm)
+        if (armed) {
+            Link.disconnect()
+        } else {
+            armed = true
+            hint.visibility = View.VISIBLE
+            off.set("确认断开", R.drawable.ic_power, Btn.DANGER_ON)
+            off.postDelayed(disarm, 3000)
+        }
+    }
+    foot.add(off, WRAP, 64)
+    sheet.add(foot, MATCH, WRAP, mt = 18)
+    f.put(sheet, MATCH, WRAP, Gravity.TOP)
+    return f
+}

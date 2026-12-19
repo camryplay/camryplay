@@ -1,0 +1,111 @@
+package com.camry.play
+
+/**
+ * 连接状态和四段用时。只在主线程读写；连接代码在别的线程里拿到结果后投递到主线程再调这里。
+ * 四段是：蓝牙（iAP2 链路建立）、鉴权、Wi-Fi（手机入网）、画面（首帧）。
+ */
+object Session {
+    const val IDLE = 0
+    const val CONNECTING = 1
+    const val CONNECTED = 2
+    const val FAILED = 3
+    const val STAGES = 4
+
+    var state = IDLE
+        private set
+    var phone = ""
+        private set
+
+    /** 正在进行的阶段；失败时是出问题的那一段。 */
+    var stage = 0
+        private set
+
+    /** 这一次各段用时（毫秒）。连接中只有前 [stage] 段有值。 */
+    val ms = IntArray(STAGES)
+
+    /** 上一次完整连接的各段用时。全是 0 表示还没有过。 */
+    val prev = IntArray(STAGES)
+
+    var startedAt = 0L
+        private set
+    var stageStartedAt = 0L
+        private set
+    var error = ""
+        private set
+    var hint = ""
+        private set
+
+    /** 失败的那一段等了多久（毫秒）。 */
+    var waited = 0
+        private set
+
+    private var complete = false
+    private val listeners = ArrayList<Runnable>()
+
+    fun listen(l: Runnable) {
+        listeners.add(l)
+    }
+
+    fun unlisten(l: Runnable) {
+        listeners.remove(l)
+    }
+
+    fun total(a: IntArray): Int = a[0] + a[1] + a[2] + a[3]
+
+    /** 发现手机，开始连接。[now] 用开机以来的毫秒数。 */
+    fun begin(phone: String, now: Long) {
+        keep()
+        this.phone = phone
+        state = CONNECTING
+        stage = 0
+        ms.fill(0)
+        startedAt = now
+        stageStartedAt = now
+        error = ""
+        hint = ""
+        changed()
+    }
+
+    /** 当前这一段完成。最后一段完成就是已连接。 */
+    fun stageDone(now: Long) {
+        if (state != CONNECTING) return
+        ms[stage] = (now - stageStartedAt).toInt()
+        stageStartedAt = now
+        if (stage == STAGES - 1) {
+            state = CONNECTED
+            complete = true
+        } else {
+            stage++
+        }
+        changed()
+    }
+
+    fun fail(error: String, hint: String, now: Long) {
+        if (state != CONNECTING) return
+        state = FAILED
+        this.error = error
+        this.hint = hint
+        waited = (now - stageStartedAt).toInt()
+        changed()
+    }
+
+    /** 断开，或取消连接。 */
+    fun end() {
+        if (state == IDLE) return
+        keep()
+        state = IDLE
+        changed()
+    }
+
+    /** 把刚结束的完整连接记成「上次」。 */
+    private fun keep() {
+        if (!complete) return
+        complete = false
+        ms.copyInto(prev)
+        Prefs.saveTimes(prev)
+    }
+
+    private fun changed() {
+        for (i in listeners.indices) listeners[i].run()
+    }
+}
