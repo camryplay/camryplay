@@ -14,6 +14,7 @@ import com.camry.play.carplay.Crypto
 import com.camry.play.carplay.Iap2Session
 import com.camry.play.carplay.Identity
 import com.camry.play.carplay.Info
+import com.camry.play.carplay.Opus
 import com.camry.play.carplay.PairStore
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -73,6 +74,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         app = context.applicationContext
         pairs = app.getSharedPreferences("pairs", Context.MODE_PRIVATE)
         Video.host = this
+        Audio.init(app)
         Prefs.listen { if (it === Prefs.UI_SIZE || it === Prefs.FPS) air?.config = info() }
         Thread({ prepare() }, "cast-start").start()
     }
@@ -93,6 +95,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             return
         }
         identity = id
+        // Opus 用不了不影响别的：只是通话和 Siri 的声音会留在手机上
+        Opus.load(app.filesDir)?.let { Logs.warn("Opus 用不了：$it") }
         icon = renderIcon()
         val a = AirPlay(info(), id, this, Probes.chip, ::random, this)
         try {
@@ -110,7 +114,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     private fun info() = Info.Config(
         Link.CAR_NAME, "Camry", "Toyota", bluetooth, Video.WIDTH, Video.HEIGHT,
-        WIDTH_MM[Prefs[Prefs.UI_SIZE].coerceIn(0, 2)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota",
+        WIDTH_MM[Prefs[Prefs.UI_SIZE].coerceIn(0, 2)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota", Opus.ready,
     )
 
     /** CarPlay 主屏上回车机的那个图标：把应用图标画成 192 像素的 PNG。 */
@@ -194,6 +198,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     override fun onCommand(type: String, params: Map<*, *>?) {
         when (type) {
             "requestUI" -> main.post { onLeave?.run() }
+            "duckAudio" -> if (Prefs.on(Prefs.DUCK)) Audio.duck(true)
+            "unduckAudio" -> Audio.duck(false)
             "disableBluetooth" -> Logs.core("手机要求放开蓝牙，改用投屏隧道")
             else -> Logs.v { "手机命令 $type" }
         }
@@ -205,6 +211,15 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     override fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean) = Video.frame(buf, off, len, key)
+
+    override fun onAudioOpen(id: Int, type: Int, audioType: String, format: Int, input: Boolean, frames: Int): Boolean {
+        val a = air ?: return false
+        return Audio.open(a, id, type, audioType, format, input, frames)
+    }
+
+    override fun onAudio(id: Int, buf: ByteArray, off: Int, len: Int) = Audio.data(id, buf, off, len)
+
+    override fun onAudioClose(id: Int) = Audio.close(id)
 
     override fun onSessionEnd(reason: String) {
         val t: HandlerThread?
@@ -220,6 +235,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             tunnel = null
         }
         t?.quitSafely()
+        Audio.end()
         main.post {
             Logs.core("投屏结束：$reason")
             if (Session.state == Session.CONNECTING) {

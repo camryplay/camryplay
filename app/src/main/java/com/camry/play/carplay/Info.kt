@@ -4,8 +4,8 @@ package com.camry.play.carplay
 object Info {
     const val SOURCE_VERSION = "950.7.1"
 
-    /** 能力位。现在还不收音频，所以去掉了和音频有关的那几位。 */
-    const val FEATURES = 0x615653AEE2L and 0x10004540A00L.inv()
+    /** 能力位。 */
+    const val FEATURES = 0x615653AEE2L
     const val STATUS_FLAGS = 4L
 
     const val DISPLAY_UUID = "c0a1e7f2-5b1d-4c3e-9a70-000000000001"
@@ -33,7 +33,54 @@ object Info {
         /** CarPlay 主屏上「回车机」那个图标：PNG（不超过 192 像素见方）和下面的字。 */
         val icon: ByteArray?,
         val iconLabel: String,
+        /** 车机能不能编解码 Opus。不能的话通话和 Siri 只报 PCM（手机多半会把声音留在自己身上）。 */
+        val opus: Boolean = true,
     )
+
+    // ---- 音频格式。手机建一路音频流时从我们报的格式里挑一个，用一个位表示
+    const val PCM = 0
+    const val AAC = 1
+    const val OPUS = 2
+    private const val OPUS_BITS = 0x70000000
+
+    /** 这个格式位是哪种编码；不认识返回 -1。 */
+    fun codec(format: Int): Int = when {
+        format == 0x400000 || format == 0x800000 -> AAC
+        format == 0x10000000 || format == 0x20000000 || format == 0x40000000 -> OPUS
+        rate(format) != 0 -> PCM
+        else -> -1
+    }
+
+    /** RTP 时钟，也就是 PCM 和 AAC 的采样率。Opus 解出来固定是 48000，时钟另算。不认识返回 0。 */
+    fun rate(format: Int): Int = when (format) {
+        0x4, 0x8 -> 8000
+        0x10, 0x20, 0x10000000 -> 16000
+        0x40, 0x80, 0x20000000 -> 24000
+        0x100, 0x200 -> 32000
+        0x400, 0x800, 0x400000 -> 44100
+        0x4000, 0x8000, 0x800000, 0x40000000 -> 48000
+        else -> 0
+    }
+
+    fun channels(format: Int): Int = when (format) {
+        0x8, 0x20, 0x80, 0x200, 0x800, 0x8000, 0x400000, 0x800000 -> 2
+        else -> 1
+    }
+
+    private fun latency(type: Int, audioType: String?): Map<String, Any?> {
+        val m = linkedMapOf<String, Any?>("type" to type)
+        if (audioType != null) m["audioType"] = audioType
+        m["inputLatencyMicros"] = 0
+        m["outputLatencyMicros"] = 0
+        return m
+    }
+
+    private fun format(type: Int, audioType: String, output: Int, input: Int, opus: Boolean): Map<String, Any?> {
+        val mask = if (opus) -1 else OPUS_BITS.inv()
+        val m = linkedMapOf<String, Any?>("type" to type, "audioType" to audioType, "audioOutputFormats" to (output and mask))
+        if (input != 0) m["audioInputFormats"] = input and mask
+        return m
+    }
 
     /** mDNS 里 features 的写法：低 32 位，高 32 位不是 0 时再跟一个。 */
     fun featuresText(): String {
@@ -92,6 +139,23 @@ object Info {
             "keepAliveLowPower" to false,
             "keepAliveSendStatsAsBody" to false,
             "modes" to modes,
+            "audioLatencies" to listOf(
+                latency(100, null), latency(100, "default"), latency(100, "media"), latency(100, "telephony"),
+                latency(100, "speechRecognition"), latency(100, "alert"), latency(101, null), latency(101, "default"), latency(102, "default"),
+            ),
+            // 100 主声道、101 提示音、102 音乐。0xC3FC 是 PCM 8–32 kHz 和 48 kHz 的单双声道，0x4154 是 PCM 单声道，
+            // 0x70000000 是 Opus，0x800000 是 48 kHz 的 AAC-LC。通话和语音必须带 Opus，只报 PCM 手机会把所有声音留在自己身上
+            "audioFormats" to listOf(
+                format(100, "compatibility", 0xC3FC, 0x4154, c.opus),
+                format(101, "compatibility", 0xC3FC, 0, c.opus),
+                format(100, "default", 0x7000C3FC, 0x70004154, c.opus),
+                format(100, "alert", 0x7000C3FC, 0, c.opus),
+                format(100, "media", 0xC3FC, 0, c.opus),
+                format(100, "telephony", 0x70004154, 0x70004154, c.opus),
+                format(100, "speechRecognition", 0x70004154, 0x70004154, c.opus),
+                format(101, "default", 0x7000C3FC, 0, c.opus),
+                format(102, "media", 0x800000, 0, c.opus),
+            ),
             "extendedFeatures" to listOf("vocoderInfo", "enhancedRequestCarUI"),
             "displays" to listOf(display),
             "hidDevices" to listOf(hid(TOUCH, "Touchscreen", touchDescriptor(c.width, c.height)), hid(MEDIA, "Media Keys", MEDIA_DESCRIPTOR)),

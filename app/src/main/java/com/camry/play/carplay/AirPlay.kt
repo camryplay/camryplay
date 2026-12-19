@@ -17,7 +17,7 @@ import javax.crypto.spec.SecretKeySpec
  * 投屏接收端的控制面。监听一直开着，手机每次连上来是一个会话：
  * 握手 → 设备信息 → 建会话（事件通道、对时）→ 建流（画面、iAP2 隧道）。
  * 每条连接一个线程，都阻塞在读上，没有轮询。画面那条线上每帧不分配内存。
- * 音频流现在一律不接（设备信息里也没有报音频）。
+ * 音频（100 主声道、101 提示音、102 音乐）每一路一个 UDP 端口、一个线程；缓冲音频（103）不接。
  */
 class AirPlay(
     /** 设备信息。可以随时换，下一次手机来问时生效。 */
@@ -51,6 +51,19 @@ class AirPlay(
 
         /** 一帧画面，已经是起始码格式。buf 只在这次调用里有效。[key] 是这一帧里有没有关键帧。 */
         fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean)
+
+        /**
+         * 手机开了一路音频。[id] 是 0 到 7 的编号，[format] 是它挑的格式位（见 [Info.codec]），
+         * [input] 是这一路要不要我们送麦克风（用 [micSend]），[frames] 是它要求的每包采样数（没要求是 0）。
+         * 返回 false 就不接这一路。
+         */
+        fun onAudioOpen(id: Int, type: Int, audioType: String, format: Int, input: Boolean, frames: Int): Boolean
+
+        /** 一包音频，已经解密。在这一路自己的线程上调；buf 只在这次调用里有效。 */
+        fun onAudio(id: Int, buf: ByteArray, off: Int, len: Int)
+
+        /** 这一路关了。和 [onAudio] 在同一个线程上，所以两者不会同时发生。 */
+        fun onAudioClose(id: Int)
 
         /** 会话结束。监听还开着，手机可以再连。 */
         fun onSessionEnd(reason: String)
@@ -191,6 +204,12 @@ class AirPlay(
         session?.command("iAPSendMessage", mapOf("data" to buf.copyOf(len)))
     }
 
+    /**
+     * 发一包麦克风的声音（已经按那一路的格式编好）。[step] 是这一包占的时钟数。
+     * 在麦克风的线程上调，会做加密和发送。那一路已经关了返回 false。
+     */
+    fun micSend(id: Int, buf: ByteArray, off: Int, len: Int, step: Int): Boolean = session?.micSend(id, buf, off, len, step) ?: false
+
     // ---------------------------------------------------------------- 一个会话
 
     private inner class Session(private val control: Socket) {
@@ -249,6 +268,7 @@ class AirPlay(
                 for (c in closers) quiet { c.close() }
                 closers.clear()
             }
+            synchronized(audio) { for (a in audio) a?.close() }
             outbox?.close()
             frames?.closeWrite()
             eventFrames?.closeWrite()
@@ -368,10 +388,22 @@ class AirPlay(
                 method == "TEARDOWN" -> {
                     ok()
                     val p = (if (body.isEmpty()) null else Plist.decode(body)) as? Map<*, *>
-                    // 只拆个别流的（音频）现在没有；整个会话的拆除等手机关连接
-                    if (p?.get("streams") == null) host.log("手机要求结束会话")
+                    // 点了名的只关那几路音频；整个会话的拆除等手机关连接
+                    val streams = p?.get("streams") as? List<*>
+                    if (streams == null) {
+                        host.log("手机要求结束会话")
+                    } else {
+                        for (x in streams) {
+                            val type = ((x as? Map<*, *>)?.get("type") as? Long)?.toInt() ?: continue
+                            synchronized(audio) { for (a in audio) if (a != null && a.type == type) a.close() }
+                        }
+                    }
                 }
-                else -> ok()      // feedback、GET_PARAMETER、SET_PARAMETER、OPTIONS……一律回空
+                path.endsWith("/feedback") -> {
+                    val list = feedback()
+                    if (list == null) ok() else ok(PLIST, Plist.encode(linkedMapOf("streams" to list)))
+                }
+                else -> ok()      // GET_PARAMETER、SET_PARAMETER、OPTIONS……一律回空
             }
         }
 
@@ -581,7 +613,7 @@ class AirPlay(
                 val conn = s["streamConnectionID"] as? Long
                 if (type == 110 && conn != null) {
                     val listener = own(ServerSocket(0, 1))
-                    val key = streamKey(conn.toULong().toString())
+                    val key = streamKey(conn, "DataStream-Output-Encryption-Key")
                     thread("airplay-screen") { serveScreen(listener, key) }
                     accepted.add(linkedMapOf<String, Any?>("type" to 110, "dataPort" to listener.localPort))
                 } else if (type == 130 && TUNNEL_CLIENT.equals(s["clientTypeUUID"] as? String, ignoreCase = true) && s["seed"] is Long) {
@@ -592,6 +624,13 @@ class AirPlay(
                     val r = linkedMapOf<String, Any?>("type" to 130, "streamID" to 1, "dataPort" to listener.localPort)
                     if (conn != null) r["streamConnectionID"] = conn
                     accepted.add(r)
+                } else if ((type == 100 || type == 101 || type == 102) && conn != null) {
+                    val a = openAudio(type, conn, s)
+                    if (a == null) {
+                        host.log("没有接的音频：类型 $type ${s["audioType"] ?: ""} 格式 ${s["audioFormat"]}")
+                    } else {
+                        accepted.add(linkedMapOf<String, Any?>("type" to type, "dataPort" to a.data.localPort, "controlPort" to a.control.localPort, "streamConnectionID" to conn))
+                    }
                 } else {
                     host.log("没有接的流：类型 $type ${s["audioType"] ?: ""}")
                 }
@@ -599,7 +638,168 @@ class AirPlay(
             return linkedMapOf("streams" to accepted)
         }
 
-        private fun streamKey(id: String) = Crypto.hkdf(shared!!, "DataStream-Salt$id", "DataStream-Output-Encryption-Key")
+        /** 一路流的密钥。连接号按无符号数写进盐里；[info] 分手机发来的和我们发出去的两种。 */
+        private fun streamKey(conn: Long, info: String) = Crypto.hkdf(shared!!, "DataStream-Salt" + conn.toULong().toString(), info)
+
+        // ------------------------------------------------------------ 音频
+
+        private val audio = arrayOfNulls<AudioStream>(8)
+
+        private fun truthy(v: Any?) = v == true || (v is Long && v != 0L)
+
+        private fun openAudio(type: Int, conn: Long, s: Map<*, *>): AudioStream? {
+            val format = (s["audioFormat"] as? Long)?.toInt() ?: 0
+            val clock = Info.rate(format)
+            if (clock == 0) return null
+            val audioType = s["audioType"] as? String ?: ""
+            // 麦克风：通话和语音一定要；别的看手机说没说要，没说就看它给没给收麦克风的端口
+            val port = (s["dataPort"] as? Long)?.toInt() ?: 0
+            val wanted = audioType == "telephony" || audioType == "speechRecognition" ||
+                ((audioType == "default" || audioType == "compatibility") && (if (s.containsKey("input")) truthy(s["input"]) else port > 0))
+            val a: AudioStream
+            synchronized(audio) {
+                // 同一种（类型、用途）再建一次是替换
+                for (old in audio) if (old != null && old.type == type && old.audioType == audioType) old.close()
+                val id = audio.indexOfFirst { it == null }
+                if (id < 0) return null
+                a = AudioStream(id, type, audioType, conn, clock, if (wanted && port in 1..65535) port else 0)
+                audio[id] = a
+            }
+            if (ended || !host.onAudioOpen(a.id, type, audioType, format, a.input, (s["framesPerPacket"] as? Long)?.toInt() ?: 0)) {
+                a.close()
+                synchronized(audio) { audio[a.id] = null }
+                return null
+            }
+            Thread({ a.run() }, "airplay-audio").start()
+            return a
+        }
+
+        fun micSend(id: Int, buf: ByteArray, off: Int, len: Int, step: Int): Boolean {
+            val a = (if (id in audio.indices) audio[id] else null) ?: return false
+            return a.send(buf, off, len, step)
+        }
+
+        /** 回给手机的播放进度：每一路正在放的音频，放到第几个采样了。没有音频返回 null。 */
+        private fun feedback(): List<Any?>? {
+            var list: ArrayList<Any?>? = null
+            synchronized(audio) {
+                for (a in audio) {
+                    if (a == null) continue
+                    val m = linkedMapOf<String, Any?>("type" to a.type, "sampleRate" to a.clock)
+                    val at = a.firstAt
+                    if (at != 0L) {
+                        val now = System.nanoTime()
+                        m["streamConnectionID"] = a.conn
+                        m["timestamp"] = ntp()
+                        m["timestampRawNs"] = now
+                        m["sampleTime"] = (a.firstTime + (now - at) * a.clock / 1000000000L) and 0xffffffffL
+                    }
+                    if (list == null) list = ArrayList()
+                    list!!.add(m)
+                }
+            }
+            return list
+        }
+
+        /**
+         * 一路音频。手机往 [data] 发 RTP 包：12 字节的头不加密，后面是密文、16 字节校验，
+         * 最后 8 字节是这一包的 nonce；头的第 4 到 11 字节当附加数据。验不过的包单独丢掉。
+         * 麦克风反过来用同样的格式发到手机给的端口。
+         */
+        private inner class AudioStream(val id: Int, val type: Int, val audioType: String, val conn: Long, val clock: Int, micPort: Int) {
+            val data = DatagramSocket()
+
+            /** 控制端口只是开着：手机往这里发的东西不用看，我们也不发。 */
+            val control = DatagramSocket()
+            val input = micPort > 0
+
+            /** 第一包到的时刻（纳秒）和它的时间戳，回播放进度用。 */
+            @Volatile
+            var firstAt = 0L
+            var firstTime = 0L
+
+            private var mic = if (input) Crypto.aeadNew(streamKey(conn, "DataStream-Input-Encryption-Key")) else 0L
+            private val micBuf = ByteArray(1500)
+            private val micPacket = DatagramPacket(micBuf, 0, peer, if (input) micPort else 1)
+            private val micNonce = ByteArray(12)
+            private val micAad = ByteArray(8)
+            private var sequence = 0
+            private var time = 0
+            private var counter = 0L
+
+            fun run() {
+                val ctx = Crypto.aeadNew(streamKey(conn, "DataStream-Output-Encryption-Key"))
+                val buf = ByteArray(2048)
+                val packet = DatagramPacket(buf, buf.size)
+                val nonce = ByteArray(12)
+                val aad = ByteArray(8)
+                try {
+                    while (true) {
+                        packet.setData(buf, 0, buf.size)
+                        data.receive(packet)
+                        val n = packet.length
+                        if (n < 12 + Crypto.TAG + 8 || packet.address != peer) continue
+                        System.arraycopy(buf, n - 8, nonce, 4, 8)
+                        System.arraycopy(buf, 4, aad, 0, 8)
+                        val m = Crypto.open(ctx, nonce, aad, 0, 8, buf, 12, n - 20)
+                        if (m < 0) continue
+                        if (firstAt == 0L) {
+                            firstTime = (buf[4].toLong() and 0xff shl 24) or (buf[5].toLong() and 0xff shl 16) or (buf[6].toLong() and 0xff shl 8) or (buf[7].toLong() and 0xff)
+                            firstAt = System.nanoTime()
+                        }
+                        host.onAudio(id, buf, 12, m)
+                    }
+                } catch (e: IOException) {
+                    // 这一路被关了
+                } finally {
+                    Crypto.aeadFree(ctx)
+                    close()
+                    host.onAudioClose(id)
+                    synchronized(audio) { if (audio[id] === this) audio[id] = null }
+                }
+            }
+
+            fun close() {
+                quiet { data.close() }
+                quiet { control.close() }
+                synchronized(this) {
+                    if (mic != 0L) Crypto.aeadFree(mic)
+                    mic = 0
+                }
+            }
+
+            @Synchronized
+            fun send(buf: ByteArray, off: Int, len: Int, step: Int): Boolean {
+                if (mic == 0L) return false
+                if (len > micBuf.size - 12 - Crypto.TAG - 8) return true
+                val b = micBuf
+                b[0] = 0x80.toByte()
+                b[1] = (type and 0x7f).toByte()
+                b[2] = (sequence shr 8).toByte()
+                b[3] = sequence.toByte()
+                b[4] = (time shr 24).toByte()
+                b[5] = (time shr 16).toByte()
+                b[6] = (time shr 8).toByte()
+                b[7] = time.toByte()
+                for (i in 8 until 12) b[i] = 0
+                System.arraycopy(buf, off, b, 12, len)
+                System.arraycopy(b, 4, micAad, 0, 8)
+                Frames.counter(micNonce, counter)
+                val n = Crypto.seal(mic, micNonce, micAad, 0, 8, b, 12, len)
+                if (n < 0) return false
+                System.arraycopy(micNonce, 4, b, 12 + n, 8)
+                micPacket.setData(b, 0, 12 + n + 8)
+                try {
+                    data.send(micPacket)
+                } catch (e: IOException) {
+                    return false
+                }
+                sequence = (sequence + 1) and 0xffff
+                time += step
+                counter++
+                return true
+            }
+        }
 
         /**
          * 画面流：128 字节的头加内容。头里是内容长度、类型（0 画面、1 解码参数、2 心跳）和时间。

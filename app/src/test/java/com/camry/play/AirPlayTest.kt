@@ -165,6 +165,63 @@ class AirPlayTest {
     }
 
     @Test
+    fun audioFormatBits() {
+        assertEquals(listOf(Info.PCM, 16000, 1), listOf(Info.codec(0x10), Info.rate(0x10), Info.channels(0x10)))
+        assertEquals(listOf(Info.PCM, 48000, 2), listOf(Info.codec(0x8000), Info.rate(0x8000), Info.channels(0x8000)))
+        assertEquals(listOf(Info.PCM, 44100, 1), listOf(Info.codec(0x400), Info.rate(0x400), Info.channels(0x400)))
+        assertEquals(listOf(Info.AAC, 48000, 2), listOf(Info.codec(0x800000), Info.rate(0x800000), Info.channels(0x800000)))
+        assertEquals(listOf(Info.OPUS, 24000, 1), listOf(Info.codec(0x20000000), Info.rate(0x20000000), Info.channels(0x20000000)))
+        for (bad in intArrayOf(0, 2, 0x1000, 0x30, 0x10000)) assertEquals(-1, Info.codec(bad))
+        // 车机没有 Opus 时不报 Opus
+        native()
+        val plain = Plist.decode(Info.build(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 300, 60, null, "Toyota", false), identity())) as Map<*, *>
+        assertEquals(0x4154L, ((plain["audioFormats"] as List<*>)[5] as Map<*, *>)["audioOutputFormats"])
+        assertNull(plain["oemIcons"])
+
+        // 麦克风发 PCM 时一包放多少采样：手机要求了照它的，否则取装得下的最长的
+        assertEquals(320, Mic.pcmSamples(16000, 0))
+        assertEquals(480, Mic.pcmSamples(48000, 0))
+        assertEquals(160, Mic.pcmSamples(8000, 0))
+        assertEquals(240, Mic.pcmSamples(48000, 240))
+        assertEquals(480, Mic.pcmSamples(48000, 5000))
+        val out = ByteArray(4)
+        assertEquals(4, Mic.bigEndian(shortArrayOf(0x1234, -2), 2, out))
+        assertEquals("1234fffe", out.hex())
+    }
+
+    @Test
+    fun opusThroughTheSystemLibrary() {
+        val jni = System.getProperty("camry.jni")
+        val lib = "/opt/homebrew/lib/libopus.dylib"
+        assumeTrue(jni != null && File(jni).exists() && File(lib).exists())
+        assertNull(com.camry.play.carplay.Opus.load(null, jni, lib))
+        val opus = com.camry.play.carplay.Opus
+        val enc = opus.encoderNew(48000, 96000)
+        val dec = opus.decoderNew(48000)
+        assertTrue(enc != 0L && dec != 0L)
+        // 一秒 440 Hz 的正弦，20 毫秒一包：编完再解，长度不变，能量差不多
+        val pcm = ShortArray(960); val back = ShortArray(5760); val packet = ByteArray(1400)
+        var inEnergy = 0.0; var outEnergy = 0.0; var bytes = 0
+        for (frame in 0 until 50) {
+            for (i in 0 until 960) pcm[i] = (Math.sin(2 * Math.PI * 440 * (frame * 960 + i) / 48000.0) * 12000).toInt().toShort()
+            val n = opus.encode(enc, pcm, 960, packet, 0, packet.size)
+            assertTrue(n in 1..400)
+            bytes += n
+            assertEquals(960, opus.decode(dec, packet, 0, n, back))
+            if (frame >= 5) for (i in 0 until 960) { inEnergy += pcm[i] * pcm[i].toDouble(); outEnergy += back[i] * back[i].toDouble() }
+        }
+        assertTrue("$outEnergy / $inEnergy", outEnergy / inEnergy in 0.7..1.3)
+        assertTrue(bytes < 50 * 300)
+        // 参数不对：返回负数，不越界
+        assertTrue(opus.encode(enc, pcm, 961, packet, 0, packet.size) < 0)
+        assertTrue(opus.encode(enc, pcm, 960, packet, 1399, 2) < 0)
+        assertTrue(opus.decode(dec, packet, 1390, 20, back) < 0)
+        assertTrue(opus.decode(dec, byteArrayOf(-1, -1, -1), 0, 3, ShortArray(4)) < 0)
+        assertEquals(0L, opus.encoderNew(12345, 64000))
+        opus.encoderFree(enc); opus.decoderFree(dec)
+    }
+
+    @Test
     fun nudgeAsksThePhoneToConnect() {
         native()
         val air = AirPlay(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 300, 60, null, "Toyota"), identity(), Store(), Car(), { ByteArray(it) }, Car())
@@ -213,6 +270,12 @@ class AirPlayTest {
         override fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean) {
             events.add("frame " + buf.copyOfRange(off, off + len).joinToString("") { "%02x".format(it) } + if (key) " key" else "")
         }
+        override fun onAudioOpen(id: Int, type: Int, audioType: String, format: Int, input: Boolean, frames: Int): Boolean {
+            events.add("audio open $id $type $audioType ${Integer.toHexString(format)} $input $frames")
+            return audioType != "alert"
+        }
+        override fun onAudio(id: Int, buf: ByteArray, off: Int, len: Int) { events.add("audio $id " + buf.copyOfRange(off, off + len).joinToString("") { "%02x".format(it) }) }
+        override fun onAudioClose(id: Int) { events.add("audio close $id") }
         override fun onSessionEnd(reason: String) { events.add("end $reason") }
         fun next(): String = events.poll(5, TimeUnit.SECONDS) ?: "（5 秒内什么都没有）"
     }
@@ -328,10 +391,16 @@ class AirPlayTest {
             val info = Plist.decode(infoReply.second) as Map<*, *>
             assertEquals("Toyota", info["name"]); assertEquals("Camry", info["model"]); assertEquals("Toyota", info["manufacturer"])
             assertEquals(id.deviceId, info["deviceID"])
-            assertEquals(0x615203A4E2L, info["features"])                 // 去掉音频那几位以后的值
-            assertEquals("0x5203a4e2,0x61", Info.featuresText())
+            assertEquals(0x615653AEE2L, info["features"])
+            assertEquals("0x5653aee2,0x61", Info.featuresText())
             assertEquals("Toyota", info["oemIconLabel"]); assertEquals(true, info["oemIconVisible"])
-            assertNull(info["audioFormats"])
+            // 音频：通话带 Opus 和单声道 PCM，音乐是 48 kHz 的 AAC
+            val formats = info["audioFormats"] as List<*>
+            assertEquals(9, formats.size)
+            assertEquals(mapOf("type" to 100L, "audioType" to "telephony", "audioOutputFormats" to 0x70004154L, "audioInputFormats" to 0x70004154L), formats[5])
+            assertEquals(mapOf("type" to 102L, "audioType" to "media", "audioOutputFormats" to 0x800000L), formats[8])
+            assertEquals(9, (info["audioLatencies"] as List<*>).size)
+            assertEquals(mapOf("type" to 100L, "inputLatencyMicros" to 0L, "outputLatencyMicros" to 0L), (info["audioLatencies"] as List<*>)[0])
             val display = (info["displays"] as List<*>)[0] as Map<*, *>
             assertEquals(1280L, display["widthPixels"]); assertEquals(720L, display["heightPixels"])
             assertEquals(200L, display["widthPhysical"]); assertEquals(113L, display["heightPhysical"]); assertEquals(30L, display["maxFPS"])
@@ -440,7 +509,7 @@ class AirPlayTest {
             val streams = s2["streams"] as List<*>
             assertEquals(listOf(110L, 130L), streams.map { (it as Map<*, *>)["type"] })
             assertEquals(1L, (streams[1] as Map<*, *>)["streamID"]); assertEquals(77L, (streams[1] as Map<*, *>)["streamConnectionID"])
-            assertEquals("没有接的流：类型 100 default", car.logs.poll(5, TimeUnit.SECONDS))
+            assertEquals("没有接的音频：类型 100 default 格式 null", car.logs.poll(5, TimeUnit.SECONDS))
 
             // 画面流。连接号是负数时按无符号数写进密钥的盐里
             val screen = Socket(local, ((streams[0] as Map<*, *>)["dataPort"] as Long).toInt())
@@ -492,6 +561,86 @@ class AirPlayTest {
             air.forceKeyFrame()
             assertEquals(mapOf("type" to "forceKeyFrame"), command().second)
 
+            // ---- 音频：一路音乐（AAC），一路通话（Opus，带麦克风），一路我们不接的
+            assertTrue(c.ask("POST /feedback RTSP/1.0\r\nCSeq: 70").second.isEmpty())          // 还没有音频：回空
+            val phoneMic = DatagramSocket(0, local)
+            phoneMic.soTimeout = 5000
+            val s3 = Plist.decode(
+                c.ask(
+                    "SETUP rtsp://x RTSP/1.0\r\nCSeq: 71",
+                    plist(mapOf("streams" to listOf(
+                        mapOf("type" to 102, "audioType" to "media", "audioFormat" to 0x800000, "streamConnectionID" to 900L),
+                        mapOf("type" to 100, "audioType" to "telephony", "audioFormat" to 0x10000000, "streamConnectionID" to -2L, "dataPort" to phoneMic.localPort, "framesPerPacket" to 320),
+                        mapOf("type" to 100, "audioType" to "alert", "audioFormat" to 0x4000, "streamConnectionID" to 902L),
+                        mapOf("type" to 100, "audioType" to "media", "audioFormat" to 0x2, "streamConnectionID" to 903L),
+                    ))),
+                ).second,
+            ) as Map<*, *>
+            assertEquals("audio open 0 102 media 800000 false 0", car.next())
+            assertEquals("audio open 1 100 telephony 10000000 true 320", car.next())
+            assertEquals("audio open 2 100 alert 4000 false 0", car.next())           // 上层说不接
+            val audio = s3["streams"] as List<*>
+            assertEquals(listOf(102L, 100L), audio.map { (it as Map<*, *>)["type"] })
+            assertEquals(-2L, (audio[1] as Map<*, *>)["streamConnectionID"])
+            assertTrue(((audio[1] as Map<*, *>)["controlPort"] as Long) > 0)
+            assertEquals("没有接的音频：类型 100 alert 格式 16384", car.logs.poll(5, TimeUnit.SECONDS))
+            assertEquals("没有接的音频：类型 100 media 格式 2", car.logs.poll(5, TimeUnit.SECONDS))
+
+            // 手机发一包：12 字节的头、密文、校验、最后 8 字节是 nonce；头的后 8 字节当附加数据
+            fun rtp(keyCtx: Long, sequence: Int, time: Int, counter: Long, payload: ByteArray): ByteArray {
+                val b = ByteArray(12 + payload.size + 16 + 8)
+                b[0] = 0x80.toByte(); b[1] = 96; b[2] = (sequence shr 8).toByte(); b[3] = sequence.toByte()
+                java.nio.ByteBuffer.wrap(b, 4, 8).putInt(time).putInt(0x01020304)
+                payload.copyInto(b, 12)
+                val nonce = ByteArray(12); Frames.counter(nonce, counter)
+                assertEquals(payload.size + 16, Crypto.seal(keyCtx, nonce, b.copyOfRange(4, 12), 0, 8, b, 12, payload.size))
+                nonce.copyInto(b, b.size - 8, 4, 12)
+                return b
+            }
+            val musicKey = Crypto.aeadNew(Crypto.hkdf(shared, "DataStream-Salt900", "DataStream-Output-Encryption-Key"))
+            val musicPort = ((audio[0] as Map<*, *>)["dataPort"] as Long).toInt()
+            val udp = DatagramSocket()
+            fun toCar(b: ByteArray, port: Int) = udp.send(DatagramPacket(b, b.size, local, port))
+            toCar(rtp(musicKey, 0, 48000, 7, hex("21 1A 4C 80")), musicPort)
+            assertEquals("audio 0 211a4c80", car.next())
+            // 被改过的包、太短的包：单独丢掉，后面的照常
+            toCar(rtp(musicKey, 1, 49024, 8, hex("AA BB")).also { it[13] = (it[13] + 1).toByte() }, musicPort)
+            toCar(ByteArray(20), musicPort)
+            toCar(rtp(musicKey, 2, 50048, 9, hex("CC DD EE")), musicPort)
+            assertEquals("audio 0 ccddee", car.next())
+
+            // 麦克风：我们按同样的格式发到手机给的端口。序号、时间、nonce 都从 0 数起，时间每包加上给的步长
+            val callIn = Crypto.aeadNew(Crypto.hkdf(shared, "DataStream-Salt18446744073709551614", "DataStream-Input-Encryption-Key"))
+            for (k in 0..1) {
+                assertTrue(air.micSend(1, hex("00 11 22 33 44 55"), 1, 4, 320))
+                val got = DatagramPacket(ByteArray(1500), 1500)
+                phoneMic.receive(got)
+                val b = got.data.copyOf(got.length)
+                assertEquals(12 + 4 + 16 + 8, b.size)
+                assertEquals("8064" + "000$k" + "%08x".format(320 * k) + "00000000", b.copyOf(12).hex())
+                assertEquals("%02x00000000000000".format(k), b.copyOfRange(b.size - 8, b.size).hex())
+                val nonce = ByteArray(12); b.copyInto(nonce, 4, b.size - 8, b.size)
+                assertEquals(4, Crypto.open(callIn, nonce, b.copyOfRange(4, 12), 0, 8, b, 12, 4 + 16))
+                assertEquals("11223344", b.copyOfRange(12, 16).hex())
+            }
+            assertFalse(air.micSend(0, ByteArray(4), 0, 4, 1))        // 这一路不要麦克风
+            assertFalse(air.micSend(5, ByteArray(4), 0, 4, 1))        // 没有这一路
+
+            // 播放进度：收到过包的那一路带位置，没收到过的只有类型和时钟
+            val fb = (Plist.decode(c.ask("POST /feedback RTSP/1.0\r\nCSeq: 72").second) as Map<*, *>)["streams"] as List<*>
+            val music = fb[0] as Map<*, *>
+            assertEquals(102L, music["type"]); assertEquals(48000L, music["sampleRate"]); assertEquals(900L, music["streamConnectionID"])
+            assertTrue((music["sampleTime"] as Long) in 48000L..(48000L + 48000 * 5))
+            assertEquals(mapOf("type" to 100L, "sampleRate" to 16000L), fb[1])
+
+            // 同一种再建一次是替换；点名拆 100 只关 100
+            c.ask("SETUP rtsp://x RTSP/1.0\r\nCSeq: 73", plist(mapOf("streams" to listOf(mapOf("type" to 102, "audioType" to "media", "audioFormat" to 0x800000, "streamConnectionID" to 901L)))))
+            assertEquals(setOf("audio open 2 102 media 800000 false 0", "audio close 0"), setOf(car.next(), car.next()))
+            c.ask("TEARDOWN rtsp://x RTSP/1.0\r\nCSeq: 74", plist(mapOf("streams" to listOf(mapOf("type" to 100)))))
+            assertEquals("audio close 1", car.next())
+            assertFalse(air.micSend(1, ByteArray(4), 0, 4, 1))
+            Crypto.aeadFree(musicKey); Crypto.aeadFree(callIn); udp.close(); phoneMic.close()
+
             // ---- 开始；手机发命令；别的请求一律回 200
             assertTrue(c.ask("RECORD rtsp://x RTSP/1.0\r\nCSeq: 8").first.startsWith("RTSP/1.0 200 OK\r\nCSeq: 8"))
             assertEquals("record", car.next())
@@ -507,7 +656,8 @@ class AirPlayTest {
 
             // ---- 手机断开：会话结束，各条流的连接都被关掉；监听还在
             c.socket.close()
-            assertEquals("end 手机断开了连接", car.next())
+            // 会话结束时还开着的那一路音频也关掉
+            assertEquals(setOf("end 手机断开了连接", "audio close 2"), setOf(car.next(), car.next()))
             assertEquals(-1, screen.getInputStream().read())
             assertNull(e.read())
             Crypto.aeadFree(key)

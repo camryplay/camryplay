@@ -1,0 +1,106 @@
+/*
+ * 系统 libopus 的转接层：运行时打开库、找到函数，编码和解码各一个入口。
+ * 不带 Opus 的源码。
+ */
+#include <dlfcn.h>
+#include <jni.h>
+#include <stdint.h>
+
+#define APPLICATION_VOIP 2048
+#define SET_BITRATE 4002
+
+static void *(*f_enc_create)(int32_t rate, int channels, int application, int *error);
+static int32_t (*f_encode)(void *enc, const int16_t *pcm, int frame, unsigned char *out, int32_t max);
+static int (*f_enc_ctl)(void *enc, int request, ...);
+static void (*f_enc_destroy)(void *enc);
+static void *(*f_dec_create)(int32_t rate, int channels, int *error);
+static int (*f_decode)(void *dec, const unsigned char *data, int32_t len, int16_t *pcm, int frame, int fec);
+static void (*f_dec_destroy)(void *dec);
+
+/* 打开库，找齐要用的函数。成功返回 null；打不开返回 "libopus"，否则返回缺的那个名字。 */
+JNIEXPORT jstring JNICALL Java_com_camry_play_carplay_Opus_open0(JNIEnv *env, jclass c, jstring jpath) {
+    (void)c;
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    if (!path) return NULL;
+    void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    (*env)->ReleaseStringUTFChars(env, jpath, path);
+    if (!lib) return (*env)->NewStringUTF(env, "libopus");
+    const char *missing = NULL;
+#define NEED(var, name) \
+    if (!missing && !(*(void **)&var = dlsym(lib, name))) missing = name
+    NEED(f_enc_create, "opus_encoder_create");
+    NEED(f_encode, "opus_encode");
+    NEED(f_enc_ctl, "opus_encoder_ctl");
+    NEED(f_enc_destroy, "opus_encoder_destroy");
+    NEED(f_dec_create, "opus_decoder_create");
+    NEED(f_decode, "opus_decode");
+    NEED(f_dec_destroy, "opus_decoder_destroy");
+#undef NEED
+    return missing ? (*env)->NewStringUTF(env, missing) : NULL;
+}
+
+/* 单声道、语音用途的编码器。返回 0 是失败。 */
+JNIEXPORT jlong JNICALL Java_com_camry_play_carplay_Opus_encoderNew(JNIEnv *env, jclass c, jint rate, jint bitrate) {
+    (void)env, (void)c;
+    if (!f_enc_create) return 0;
+    int error = 0;
+    void *enc = f_enc_create(rate, 1, APPLICATION_VOIP, &error);
+    if (!enc || error) return 0;
+    f_enc_ctl(enc, SET_BITRATE, (int32_t)bitrate);
+    return (jlong)(intptr_t)enc;
+}
+
+JNIEXPORT void JNICALL Java_com_camry_play_carplay_Opus_encoderFree(JNIEnv *env, jclass c, jlong h) {
+    (void)env, (void)c;
+    if (h) f_enc_destroy((void *)(intptr_t)h);
+}
+
+/* 把 pcm 里前 samples 个采样编成一个包，写到 out[off, off+max)。返回包的长度，失败返回负数。 */
+JNIEXPORT jint JNICALL Java_com_camry_play_carplay_Opus_encode(JNIEnv *env, jclass c, jlong h, jshortArray pcm, jint samples,
+                                                               jbyteArray out, jint off, jint max) {
+    (void)c;
+    if (!h || samples <= 0 || off < 0 || max <= 0) return -1;
+    if ((*env)->GetArrayLength(env, pcm) < samples || (jlong)off + max > (*env)->GetArrayLength(env, out)) return -1;
+    jshort *in = (*env)->GetPrimitiveArrayCritical(env, pcm, NULL);
+    if (!in) return -1;
+    jbyte *o = (*env)->GetPrimitiveArrayCritical(env, out, NULL);
+    jint n = -1;
+    if (o) {
+        n = f_encode((void *)(intptr_t)h, in, samples, (unsigned char *)o + off, max);
+        (*env)->ReleasePrimitiveArrayCritical(env, out, o, n < 0 ? JNI_ABORT : 0);
+    }
+    (*env)->ReleasePrimitiveArrayCritical(env, pcm, in, JNI_ABORT);
+    return n;
+}
+
+/* 单声道的解码器。返回 0 是失败。 */
+JNIEXPORT jlong JNICALL Java_com_camry_play_carplay_Opus_decoderNew(JNIEnv *env, jclass c, jint rate) {
+    (void)env, (void)c;
+    if (!f_dec_create) return 0;
+    int error = 0;
+    void *dec = f_dec_create(rate, 1, &error);
+    return !dec || error ? 0 : (jlong)(intptr_t)dec;
+}
+
+JNIEXPORT void JNICALL Java_com_camry_play_carplay_Opus_decoderFree(JNIEnv *env, jclass c, jlong h) {
+    (void)env, (void)c;
+    if (h) f_dec_destroy((void *)(intptr_t)h);
+}
+
+/* 把 data[off, off+len) 这一个包解到 pcm 里（最多解 pcm 的长度那么多采样）。返回采样数，失败返回负数。 */
+JNIEXPORT jint JNICALL Java_com_camry_play_carplay_Opus_decode(JNIEnv *env, jclass c, jlong h, jbyteArray data, jint off, jint len,
+                                                               jshortArray pcm) {
+    (void)c;
+    if (!h || off < 0 || len <= 0 || (jlong)off + len > (*env)->GetArrayLength(env, data)) return -1;
+    jint room = (*env)->GetArrayLength(env, pcm);
+    jbyte *in = (*env)->GetPrimitiveArrayCritical(env, data, NULL);
+    if (!in) return -1;
+    jshort *o = (*env)->GetPrimitiveArrayCritical(env, pcm, NULL);
+    jint n = -1;
+    if (o) {
+        n = f_decode((void *)(intptr_t)h, (const unsigned char *)in + off, len, o, room, 0);
+        (*env)->ReleasePrimitiveArrayCritical(env, pcm, o, n < 0 ? JNI_ABORT : 0);
+    }
+    (*env)->ReleasePrimitiveArrayCritical(env, data, in, JNI_ABORT);
+    return n;
+}

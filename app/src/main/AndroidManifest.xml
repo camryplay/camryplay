@@ -3,6 +3,8 @@
 
     <!-- 只在车机自己的热点上收发：投屏的各条连接、手机端网页。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Siri 和通话要把车机的麦克风送给手机。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:name="com.camry.play.App"

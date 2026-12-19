@@ -37,7 +37,7 @@ abstract class NativeBin @Inject constructor(private val exec: ExecOperations) :
 
 /** 把 JNI 转接层编成电脑上能加载的库，单元测试用它对着电脑自带的加密库跑标准测试数据。 */
 abstract class HostJni @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
-    @get:InputFile abstract val source: RegularFileProperty
+    @get:InputFiles abstract val source: ConfigurableFileCollection
     @get:Input abstract val javaHome: Property<String>
     @get:OutputFile abstract val library: RegularFileProperty
 
@@ -48,7 +48,7 @@ abstract class HostJni @Inject constructor(private val exec: ExecOperations) : D
             commandLine(
                 listOf("cc", "-std=c11", "-g", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-I${inc.path}") +
                     inc.listFiles()!!.filter { it.isDirectory }.map { "-I${it.path}" } +
-                    listOf("-o", library.get().asFile.path, source.get().asFile.path),
+                    listOf("-o", library.get().asFile.path) + source.files.map { it.path },
             )
         }
     }
@@ -80,9 +80,10 @@ android {
     defaultConfig {
         // 安装包名沿用车机上的「丰云悦享」，源码包名是 com.camry.play。
         applicationId = "com.gtmc.app.fengyunyx.b819"
-        // 车机是 API 25。目标版本定 23，Android 7 才允许直接加载系统的 libcrypto。
-        minSdk = 23
-        targetSdk = 23
+        // 车机是 API 25。目标版本定 22：Android 7 对这样的应用才允许直接加载系统的 libcrypto，
+        // 而且权限（麦克风）在安装时就给了，不弹运行时的授权框。
+        minSdk = 22
+        targetSdk = 22
         versionCode = 1
         versionName = "0.1.0"
         ndk { abiFilters += "armeabi-v7a" }
@@ -125,7 +126,7 @@ val dhcpBin = tasks.register<NativeBin>("dhcpBin") {
 }
 
 val camryJni = tasks.register<NativeBin>("camryJni") {
-    source.from("src/main/jni/crypto.c", "src/main/jni/i2c.c")
+    source.from("src/main/jni/crypto.c", "src/main/jni/i2c.c", "src/main/jni/opus.c")
     clang.set(ndkBin.map { it.resolve("clang").path })
     binName.set("camry")
     shared.set(true)
@@ -138,7 +139,7 @@ androidComponents.onVariants { variant ->
 }
 
 val hostJni = tasks.register<HostJni>("hostJni") {
-    source.set(file("src/main/jni/crypto.c"))
+    source.from("src/main/jni/crypto.c", "src/main/jni/opus.c")
     javaHome.set(System.getProperty("java.home"))
     library.set(layout.buildDirectory.file("hostTest/libcamry_host.so"))
 }
