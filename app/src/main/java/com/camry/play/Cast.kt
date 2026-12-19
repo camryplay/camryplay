@@ -114,7 +114,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     private fun info() = Info.Config(
         Link.CAR_NAME, "Camry", "Toyota", bluetooth, Video.WIDTH, Video.HEIGHT,
-        WIDTH_MM[Prefs[Prefs.UI_SIZE].coerceIn(0, 2)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota", Opus.ready,
+        WIDTH_MM[Prefs[Prefs.UI_SIZE].coerceIn(0, 2)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota", Opus.ready, Audio.outputRate(),
     )
 
     /** CarPlay 主屏上回车机的那个图标：把应用图标画成 192 像素的 PNG。 */

@@ -35,6 +35,8 @@ object Info {
         val iconLabel: String,
         /** 车机能不能编解码 Opus。不能的话通话和 Siri 只报 PCM（手机多半会把声音留在自己身上）。 */
         val opus: Boolean = true,
+        /** 音乐要哪种采样率：44100 或 48000。和车机音频输出的采样率一致，系统就不用重采样。 */
+        val musicRate: Int = 48000,
     )
 
     // ---- 音频格式。手机建一路音频流时从我们报的格式里挑一个，用一个位表示
@@ -144,7 +146,7 @@ object Info {
                 latency(100, "speechRecognition"), latency(100, "alert"), latency(101, null), latency(101, "default"), latency(102, "default"),
             ),
             // 100 主声道、101 提示音、102 音乐。0xC3FC 是 PCM 8–32 kHz 和 48 kHz 的单双声道，0x4154 是 PCM 单声道，
-            // 0x70000000 是 Opus，0x800000 是 48 kHz 的 AAC-LC。通话和语音必须带 Opus，只报 PCM 手机会把所有声音留在自己身上
+            // 0x70000000 是 Opus，0x800000 / 0x400000 是 48 / 44.1 kHz 的 AAC-LC。通话和语音必须带 Opus，只报 PCM 手机会把所有声音留在自己身上
             "audioFormats" to listOf(
                 format(100, "compatibility", 0xC3FC, 0x4154, c.opus),
                 format(101, "compatibility", 0xC3FC, 0, c.opus),
@@ -154,7 +156,7 @@ object Info {
                 format(100, "telephony", 0x70004154, 0x70004154, c.opus),
                 format(100, "speechRecognition", 0x70004154, 0x70004154, c.opus),
                 format(101, "default", 0x7000C3FC, 0, c.opus),
-                format(102, "media", 0x800000, 0, c.opus),
+                format(102, "media", if (c.musicRate == 44100) 0x400000 else 0x800000, 0, c.opus),
             ),
             "extendedFeatures" to listOf("vocoderInfo", "enhancedRequestCarUI"),
             "displays" to listOf(display),

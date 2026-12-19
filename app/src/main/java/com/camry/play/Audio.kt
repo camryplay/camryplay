@@ -12,6 +12,7 @@ import android.media.MediaRecorder
 import com.camry.play.carplay.AirPlay
 import com.camry.play.carplay.Info
 import com.camry.play.carplay.Opus
+import com.camry.play.carplay.Playout
 import java.nio.ByteBuffer
 
 /**
@@ -19,6 +20,11 @@ import java.nio.ByteBuffer
  * 每一路音频一个系统的 AudioTrack：PCM 直接写；Opus 用车机系统的 libopus 解；AAC 用系统的解码器解。
  * [open] 在控制连接的线程上调，[data]、[close] 在那一路自己的线程上调，所以一路之内不用加锁；每包不分配内存。
  * 混音、输出到哪个喇叭都是系统的事。
+ *
+ * 音质上守三条：
+ * 1. 不动声音本身：采样原样交给系统，不调音量（播报降音除外）、不做任何处理；AAC 解码器的动态压缩全部关掉。
+ * 2. 不多一次重采样：音乐向手机要和车机输出一样的采样率（[outputRate]）。
+ * 3. 不断声：垫底、欠载后补静音、时钟漂移微调，判断都在 [Playout] 里。
  */
 object Audio {
     private const val DUCKED = 0.25f
@@ -32,6 +38,9 @@ object Audio {
     fun init(context: Context) {
         manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
+
+    /** 车机音频输出的采样率：44100 或 48000。问不到按 48000。 */
+    fun outputRate(): Int = if (manager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) == "44100") 44100 else 48000
 
     fun open(air: AirPlay, id: Int, type: Int, audioType: String, format: Int, input: Boolean, frames: Int): Boolean {
         val codec = Info.codec(format)
@@ -90,6 +99,12 @@ object Audio {
         var mic: Mic? = null
 
         private val track: AudioTrack
+        private val playout: Playout
+        private val frameBytes: Int
+        private val silence: ByteArray
+        private var speed: Int
+        private var reported = 0
+        private var wide = false
         private var opus = 0L
         private var pcm: ShortArray? = null
         private var aac: MediaCodec? = null
@@ -107,15 +122,24 @@ object Audio {
             }
             val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
             if (min <= 0) throw IllegalStateException("系统不支持 $rate Hz")
+            // 垫底：音乐 150 毫秒，提示音 80 毫秒，通话和语音 60 毫秒（要跟手，垫少一点）
+            val cushion = rate * (if (audioType == "telephony" || audioType == "speechRecognition") 60 else if (main) 150 else 80) / 1000
+            frameBytes = channels * 2
+            // 缓冲的容量是垫底的三倍：垫底上面留出两倍的余量给一下子涌过来的包
             track = AudioTrack(
                 AudioAttributes.Builder().setUsage(usage).setContentType(if (main) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SPEECH).build(),
                 AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build(),
-                min * 2, AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE,
+                maxOf(min, cushion * 3 * frameBytes), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE,
             )
             if (track.state != AudioTrack.STATE_INITIALIZED) {
                 track.release()
                 throw IllegalStateException("系统的播放通道建不起来")
             }
+            // 系统要等缓冲填满才开始出声：先把「满」定在垫底那么多，出声以后再放开到整个容量
+            track.setBufferSizeInFrames(cushion)
+            playout = Playout(rate, cushion)
+            silence = ByteArray(minOf(cushion, rate / 50) * frameBytes)
+            speed = rate
             try {
                 when (codec) {
                     Info.OPUS -> {
@@ -125,6 +149,10 @@ object Audio {
                     }
                     Info.AAC -> {
                         val f = MediaFormat.createAudioFormat("audio/mp4a-latm", rate, channels)
+                        // 系统的 AAC 解码器默认会按码流里的指示压缩动态、抬升小声：都关掉，解出来是什么就放什么
+                        f.setInteger(MediaFormat.KEY_AAC_DRC_HEAVY_COMPRESSION, 0)
+                        f.setInteger(MediaFormat.KEY_AAC_DRC_ATTENUATION_FACTOR, 0)
+                        f.setInteger(MediaFormat.KEY_AAC_DRC_BOOST_FACTOR, 0)
                         // 解码参数两个字节：AAC-LC、采样率的序号（48000 是 3，44100 是 4）、声道数
                         val index = if (rate == 48000) 3 else 4
                         f.setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf((0x10 or (index shr 1)).toByte(), ((index and 1 shl 7) or (channels shl 3)).toByte())))
@@ -148,8 +176,36 @@ object Audio {
             }
         }
 
+        /** 写一包之前：该补静音就补，该微调速率就调。 */
+        private fun pace() {
+            val head = track.playbackHeadPosition.toLong() and 0xffffffffL
+            if (!wide && head > 0) {
+                wide = true
+                track.setBufferSizeInFrames(track.bufferCapacityInFrames)
+            }
+            var pad = playout.before(head, track.underrunCount)
+            if (playout.gaps != reported) {
+                reported = playout.gaps
+                // 头几次每次都记，之后每 50 次记一次，免得网络很差时刷屏
+                if (reported <= 5 || reported % 50 == 0) Logs.warn("声音断了一下（这一路第 $reported 次），已补回缓冲")
+            }
+            while (pad > 0) {
+                val n = minOf(pad * frameBytes, silence.size)
+                val w = track.write(silence, 0, n)
+                if (w <= 0) break
+                playout.wrote(w / frameBytes)
+                pad -= w / frameBytes
+            }
+            if (playout.speed != speed) {
+                speed = playout.speed
+                track.playbackRate = speed
+                Logs.v { "手机和车机的时钟有偏差，播放速率调到 $speed Hz" }
+            }
+        }
+
         fun write(buf: ByteArray, off: Int, len: Int) {
             mic?.heard()
+            pace()
             when (codec) {
                 Info.PCM -> {
                     // 手机发的是高位在前，系统要低位在前：原地对调
@@ -161,12 +217,16 @@ object Audio {
                         buf[i + 1] = t
                         i += 2
                     }
-                    track.write(buf, off, end - off)
+                    val w = track.write(buf, off, end - off)
+                    if (w > 0) playout.wrote(w / frameBytes)
                 }
                 Info.OPUS -> {
                     val p = pcm!!
                     val n = Opus.decode(opus, buf, off, len, p)
-                    if (n > 0) track.write(p, 0, n)
+                    if (n > 0) {
+                        val w = track.write(p, 0, n)
+                        if (w > 0) playout.wrote(w)
+                    }
                 }
                 else -> decodeAac(buf, off, len)
             }
@@ -190,7 +250,10 @@ object Audio {
                 var o = c.dequeueOutputBuffer(info, 5000)
                 while (o >= 0) {
                     val out = c.getOutputBuffer(o)
-                    if (out != null && info.size > 0) track.write(out, info.size, AudioTrack.WRITE_BLOCKING)
+                    if (out != null && info.size > 0) {
+                        val w = track.write(out, info.size, AudioTrack.WRITE_BLOCKING)
+                        if (w > 0) playout.wrote(w / frameBytes)
+                    }
                     c.releaseOutputBuffer(o, false)
                     o = c.dequeueOutputBuffer(info, 0)
                 }

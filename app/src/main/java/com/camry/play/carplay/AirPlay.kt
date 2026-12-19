@@ -733,16 +733,24 @@ class AirPlay(
                 val packet = DatagramPacket(buf, buf.size)
                 val nonce = ByteArray(12)
                 val aad = ByteArray(8)
+                var last = -1
                 try {
                     while (true) {
                         packet.setData(buf, 0, buf.size)
                         data.receive(packet)
                         val n = packet.length
                         if (n < 12 + Crypto.TAG + 8 || packet.address != peer) continue
+                        // 迟到的、重复的包不要：放出来就是把前面的声音又放一遍。序号差得很远是手机重新开始数了
+                        val sequence = (buf[2].toInt() and 0xff shl 8) or (buf[3].toInt() and 0xff)
+                        if (last >= 0) {
+                            val ahead = (sequence - last).toShort().toInt()
+                            if (ahead <= 0 && ahead > -1000) continue
+                        }
                         System.arraycopy(buf, n - 8, nonce, 4, 8)
                         System.arraycopy(buf, 4, aad, 0, 8)
                         val m = Crypto.open(ctx, nonce, aad, 0, 8, buf, 12, n - 20)
                         if (m < 0) continue
+                        last = sequence
                         if (firstAt == 0L) {
                             firstTime = (buf[4].toLong() and 0xff shl 24) or (buf[5].toLong() and 0xff shl 16) or (buf[6].toLong() and 0xff shl 8) or (buf[7].toLong() and 0xff)
                             firstAt = System.nanoTime()

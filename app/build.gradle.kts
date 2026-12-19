@@ -82,7 +82,8 @@ android {
         applicationId = "com.gtmc.app.fengyunyx.b819"
         // 车机是 API 25。目标版本定 22：Android 7 对这样的应用才允许直接加载系统的 libcrypto，
         // 而且权限（麦克风）在安装时就给了，不弹运行时的授权框。
-        minSdk = 22
+        // 最低版本就是车机的版本：只为这一台车机写。
+        minSdk = 25
         targetSdk = 22
         versionCode = 1
         versionName = "0.1.0"
