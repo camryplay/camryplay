@@ -45,6 +45,14 @@ object Prefs {
         for (i in listeners.indices) listeners[i](p)
     }
 
+    /** 一段要长期记住的文字（热点名、密码）。第一次用时由 [make] 生成并存下来。 */
+    fun text(key: String, make: () -> String): String {
+        sp.getString(key, null)?.let { return it }
+        val v = make()
+        sp.edit().putString(key, v).apply()
+        return v
+    }
+
     /** 上一次完整连接的四段用时（毫秒），重启后还在。 */
     fun loadTimes(out: IntArray) {
         for (i in out.indices) out[i] = sp.getInt("time$i", 0)

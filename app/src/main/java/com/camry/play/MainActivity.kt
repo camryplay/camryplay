@@ -70,6 +70,7 @@ class MainActivity : Activity() {
             Prefs.DEBUG -> {
                 Logs.verbose = Prefs.on(Prefs.DEBUG)
                 Logs.core(if (Logs.verbose) "调试模式已打开，开始记录全部日志" else "调试模式已关闭")
+                shareChanged()
                 if (page == LOG_PAGE) show(page)
             }
         }
@@ -141,6 +142,15 @@ class MainActivity : Activity() {
         if (!Prefs.on(Prefs.TOP_BAR)) flags = flags or View.SYSTEM_UI_FLAG_FULLSCREEN
         if (!Prefs.on(Prefs.BOTTOM_BAR)) flags = flags or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
         window.decorView.systemUiVisibility = flags
+    }
+
+    /** 手机端网页只在调试模式开着、热点也起来了的时候开。 */
+    private fun shareChanged() {
+        if (Prefs.on(Prefs.DEBUG) && Hotspot.up) {
+            Share.start(applicationContext, java.net.InetAddress.getByName(Hotspot.ADDRESS))
+        } else {
+            Share.stop()
+        }
     }
 
     // ---------------------------------------------------------------- 应用界面

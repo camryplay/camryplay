@@ -1,0 +1,360 @@
+package com.camry.play.carplay
+
+/**
+ * iAP2 上车机这一头要做的事：报身份、过鉴权、把热点和投屏入口告诉手机，
+ * 之后收曲目和导航。蓝牙上跑一遍；手机连上 Wi-Fi 以后在投屏隧道里从头再跑一遍。
+ * 和 [Iap2Link] 一样，全部调用在同一个线程上。
+ */
+class Iap2Session(private val cfg: Config, private val auth: Auth, private val io: Io) : Iap2Link.Host {
+    class Config(
+        /** 手机上显示的名字。 */
+        val name: String,
+        val model: String,
+        val manufacturer: String,
+        val serial: String,
+        val firmware: String,
+        val hardware: String,
+        /** 车机自己的蓝牙地址，6 字节。 */
+        val bluetooth: ByteArray,
+        val ssid: String,
+        val passphrase: String,
+        val channel: Int,
+        /** 车机在热点上的地址。 */
+        val address: String,
+        /** 投屏监听的 TCP 端口。 */
+        val port: Int,
+        /** 投屏这一侧的设备号（写成 MAC 的样子）和公钥（十六进制），和 mDNS 里广播的一致。 */
+        val deviceId: String,
+        val publicKey: String,
+        /** 是不是跑在投屏隧道里。 */
+        val tunnel: Boolean,
+    )
+
+    /** 苹果鉴权芯片。两个调用都可能要等上一会儿。 */
+    interface Auth {
+        fun certificate(): ByteArray?
+        fun sign(challenge: ByteArray): ByteArray?
+    }
+
+    interface Io {
+        fun write(buf: ByteArray, len: Int)
+
+        /** 到了一个里程碑：[LINK]、[AUTHENTICATED]、[STARTED]。 */
+        fun onStage(stage: Int)
+
+        /** 曲目或者导航变了，到这个对象上取新的值。 */
+        fun onTrack(s: Iap2Session)
+        fun onRoute(s: Iap2Session)
+
+        fun onClosed(reason: String)
+        fun log(msg: String)
+    }
+
+    companion object {
+        const val LINK = 0
+        const val AUTHENTICATED = 1
+        const val STARTED = 2
+
+        /** 导航显示部件的编号：报身份时声明，订阅导航时要对上。 */
+        private const val ROUTE_DISPLAY = 42
+        private const val WPA2 = 2
+        const val SOURCE_VERSION = "950.7.1"
+
+        /** 进环岛、出环岛、环岛掉头，以及「环岛第 n 个出口」（28–46）。 */
+        fun isRoundabout(maneuver: Int) = maneuver == 6 || maneuver == 7 || maneuver == 19 || maneuver in 28..46
+
+        /** 环岛出口序号；手机没给具体出口时是 1（HUD 要非 0 才画环岛）。 */
+        fun roundaboutExit(maneuver: Int) = if (maneuver in 28..46) maneuver - 27 else 1
+    }
+
+    private val link = Iap2Link(this, cfg.tunnel)
+    private val w = Iap2Writer()
+    private val r = Iap2Reader()
+    private val g = Iap2Reader()
+    private var now = 0L
+    private var closed = false
+
+    // 一条控制消息可能跨几包，也可能几条挤在一包里：先攒着
+    private var msg = ByteArray(1024)
+    private var msgLen = 0
+
+    // 报给手机的两张清单：我们会发的消息、手机可以发来的消息。手机不认的会被它点名，去掉重报一次。
+    private val sends = intArrayOf(0xAA01, 0xAA03, 0x5000, 0x5002, 0x5200, 0x5203, 0xAE00, 0xAE02, 0x4157, 0x4159, 0x4154, 0x4156, 0x4301, 0x5703)
+    private var sendCount = sends.size
+    private val receives = intArrayOf(0xAA00, 0xAA02, 0xAA04, 0xAA05, 0xEA00, 0xEA01, 0x5001, 0x5201, 0x5202, 0x5204, 0xAE01, 0x4158, 0x4155, 0x4300, 0x4E0D, 0x4E0E, 0x5702)
+    private var receiveCount = receives.size
+    private var retried = false
+
+    private var wifiSends = 0
+    private var startSends = 0
+
+    // ---- 曲目
+    var title = ""; private set
+    var artist = ""; private set
+    var album = ""; private set
+    var durationMs = 0L; private set
+    var elapsedMs = 0L; private set
+    /** 0 停止、1 播放、2 暂停。 */
+    var playback = 0; private set
+
+    // ---- 导航
+    var routeActive = false; private set
+    /** 下一个动作的类型（苹果的编号），没有是 -1。 */
+    var maneuver = -1; private set
+    /** 到下一个动作的距离，米。 */
+    var distance = 0; private set
+    /** 动作之后要上的路。 */
+    var road = ""; private set
+    private var current = -1
+    private val stepIndex = IntArray(16) { -1 }
+    private val stepType = IntArray(16)
+    private val stepRoad = Array(16) { "" }
+    private var stepNext = 0
+
+    fun start(now: Long) {
+        this.now = now
+        link.start(now)
+    }
+
+    fun onBytes(buf: ByteArray, off: Int, len: Int, now: Long) {
+        this.now = now
+        link.onBytes(buf, off, len, now)
+    }
+
+    fun tick(now: Long) {
+        this.now = now
+        link.tick(now)
+    }
+
+    fun nextDeadline(): Long = link.nextDeadline()
+
+    fun close() {
+        closed = true
+        link.close()
+    }
+
+    // ---------------------------------------------------------------- 链路层回调
+
+    override fun write(buf: ByteArray, len: Int) = io.write(buf, len)
+
+    override fun onLinkUp() = io.onStage(LINK)
+
+    override fun onLinkDead(reason: String) = fail(reason)
+
+    override fun onData(session: Int, buf: ByteArray, off: Int, len: Int) {
+        if (session != Iap2Link.CONTROL) return
+        if (msgLen + len > msg.size) {
+            if (msgLen + len > 0x20000) return fail("手机发来的消息不成形")
+            msg = msg.copyOf(maxOf(msg.size * 2, msgLen + len))
+        }
+        System.arraycopy(buf, off, msg, msgLen, len)
+        msgLen += len
+        var p = 0
+        while (!closed && msgLen - p >= 6) {
+            val n = (msg[p + 2].toInt() and 0xff shl 8) or (msg[p + 3].toInt() and 0xff)
+            if (msg[p] != 0x40.toByte() || msg[p + 1] != 0x40.toByte() || n < 6) {
+                p++
+                continue
+            }
+            if (msgLen - p < n) break
+            message((msg[p + 4].toInt() and 0xff shl 8) or (msg[p + 5].toInt() and 0xff), p + 6, p + n)
+            p += n
+        }
+        if (p > 0) {
+            System.arraycopy(msg, p, msg, 0, msgLen - p)
+            msgLen -= p
+        }
+    }
+
+    private fun send(b: ByteArray) = link.send(Iap2Link.CONTROL, b, 0, b.size, now)
+
+    private fun fail(reason: String) {
+        if (closed) return
+        close()
+        io.onClosed(reason)
+    }
+
+    // ---------------------------------------------------------------- 消息
+
+    private fun message(id: Int, off: Int, end: Int) {
+        r.reset(msg, off, end)
+        when (id) {
+            0x1D00 -> send(identification())
+            0x1D02 -> io.log("手机接受了识别信息")
+            0x1D03 -> rejected()
+            0xAA00 -> {
+                val cert = auth.certificate() ?: return fail("读不出鉴权芯片的证书")
+                send(w.begin(0xAA01).blob(0, cert).finish())
+            }
+            0xAA02 -> {
+                if (!r.next() || r.id != 0 || r.size !in 1..128) return fail("手机发来的鉴权质询不对")
+                val sig = auth.sign(r.blob()) ?: return fail("鉴权芯片没有给出签名")
+                send(w.begin(0xAA03).blob(0, sig).finish())
+            }
+            0xAA04 -> fail("手机不认鉴权芯片的签名")
+            0xAA05 -> {
+                io.onStage(AUTHENTICATED)
+                subscribe()
+            }
+            0x5702 -> sendWifi()
+            0x4E0E -> sendWifi()                   // 手机报了它的传输标识之后要再发一次
+            0x4E0D -> io.log("手机报告无线 CarPlay " + if (r.next() && r.u8() == 1) "可用" else "不可用")
+            0x4300 -> if (startSends++ < 3) {
+                send(startSession())
+                if (startSends == 1) io.onStage(STARTED)
+            }
+            0x5001 -> nowPlaying()
+            0x5201 -> routeUpdate()
+            0x5202 -> maneuverUpdate()
+        }
+    }
+
+    private fun identification(): ByteArray {
+        w.begin(0x1D01)
+        w.str(0, cfg.name).str(1, cfg.model).str(2, cfg.manufacturer).str(3, cfg.serial).str(4, cfg.firmware).str(5, cfg.hardware)
+        w.u16s(6, sends, sendCount).u16s(7, receives, receiveCount)
+        w.u8(8, 0)                                 // 不给手机供电
+        w.u16(9, 20)
+        w.group(10).u8(0, 1).str(1, "com.camry.play").u8(2, 0).end()
+        w.str(12, "en").str(13, "en")
+        // 蓝牙这条通道
+        w.group(17).u16(0, 0).str(1, "blue").flag(2).blob(3, cfg.bluetooth).str(4, "blue").flag(5).end()
+        // 无线 CarPlay：告诉手机要连的热点名
+        w.group(24).u16(0, 1).str(1, cfg.ssid).flag(2).u16(3, 1).flag(4).flag(5).end()
+        // 导航显示：路名最长 64，最多存 8 个动作；后两项是车道信息
+        w.group(30).u16(0, ROUTE_DISPLAY).str(1, "RouteGuidance").u16(2, 64).u16(4, 64).u16(6, 8).u16(7, 64).u16(8, 8).end()
+        return w.finish()
+    }
+
+    /** 手机不接受识别信息。只是清单里有它不认的消息时，去掉重报一次；别的情况没法继续。 */
+    private fun rejected() {
+        val what = StringBuilder()
+        var fatal = retried
+        var removed = 0
+        while (r.next()) {
+            what.append(' ').append(r.id)
+            if (r.id != 6 && r.id != 7) {
+                fatal = true
+                continue
+            }
+            for (i in 0 until r.count16) {
+                val m = r.u16At(i)
+                what.append(':').append(Integer.toHexString(m))
+                if (m ushr 8 == 0xAA) fatal = true
+                removed += drop(m)
+            }
+        }
+        io.log("手机拒绝了识别信息，参数$what")
+        if (fatal || removed == 0) return fail("手机拒绝了识别信息")
+        retried = true
+        send(identification())
+    }
+
+    private fun drop(message: Int): Int {
+        var n = 0
+        for (i in 0 until sendCount) if (sends[i] == message) {
+            System.arraycopy(sends, i + 1, sends, i, --sendCount - i)
+            n++
+            break
+        }
+        for (i in 0 until receiveCount) if (receives[i] == message) {
+            System.arraycopy(receives, i + 1, receives, i, --receiveCount - i)
+            n++
+            break
+        }
+        return n
+    }
+
+    private fun subscribe() {
+        // 曲目：歌名、时长、专辑、歌手；播放状态、进度
+        send(w.begin(0x5000).group(0).flag(1).flag(4).flag(6).flag(12).end().group(1).flag(0).flag(1).end().finish())
+        // 导航
+        send(w.begin(0x5200).u16(0, ROUTE_DISPLAY).flag(1).flag(2).finish())
+    }
+
+    private fun sendWifi() {
+        if (wifiSends++ >= 8) return
+        send(w.begin(0x5703).str(1, cfg.ssid).str(2, cfg.passphrase).u8(3, WPA2).u8(4, cfg.channel).finish())
+    }
+
+    private fun startSession(): ByteArray {
+        w.begin(0x4301)
+        w.group(1).str(0, cfg.ssid).str(1, cfg.passphrase).u8(2, cfg.channel).str(3, cfg.address).u8(4, WPA2).end()
+        w.u32(2, cfg.port.toLong()).str(3, cfg.deviceId).str(4, cfg.publicKey).str(5, SOURCE_VERSION)
+        return w.finish()
+    }
+
+    /** 曲目更新是增量的：没带的项保持原样，带了空字符串是清掉。 */
+    private fun nowPlaying() {
+        while (r.next()) {
+            r.enter(g)
+            if (r.id == 0) {
+                while (g.next()) when (g.id) {
+                    1 -> title = g.str()
+                    4 -> durationMs = g.u32()
+                    6 -> album = g.str()
+                    12 -> artist = g.str()
+                }
+            } else if (r.id == 1) {
+                while (g.next()) when (g.id) {
+                    0 -> playback = g.u8()
+                    1 -> elapsedMs = g.u32()
+                }
+            }
+        }
+        io.onTrack(this)
+    }
+
+    private fun routeUpdate() {
+        while (r.next()) when (r.id) {
+            // 0 没有路线、2 已到达；其余（已规划、加载、定位、重算、回到路线）都算在导航
+            1 -> routeActive = r.u8() != 0 && r.u8() != 2
+            10 -> distance = r.u32().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            // 当前动作的编号。重算路线时手机会短暂发一个空的：保持上一个不动
+            13 -> if (r.count16 > 0) current = r.u16At(0)
+            // 导航软件的名字，空的是导航结束了
+            19 -> if (r.size <= 1) routeActive = false
+        }
+        if (!routeActive) {
+            current = -1
+            maneuver = -1
+            road = ""
+            distance = 0
+        } else {
+            pick()
+        }
+        io.onRoute(this)
+    }
+
+    /** 每个动作手机只发一次，按编号记下来。 */
+    private fun maneuverUpdate() {
+        var index = -1
+        var type = -1
+        var name = ""
+        while (r.next()) when (r.id) {
+            1 -> index = r.u16()
+            3 -> type = r.u8()
+            4 -> name = r.str()
+        }
+        if (index < 0 || type < 0) return
+        var slot = stepIndex.indexOf(index)
+        if (slot < 0) {
+            slot = stepNext
+            stepNext = (stepNext + 1) % stepIndex.size
+        }
+        stepIndex[slot] = index
+        stepType[slot] = type
+        stepRoad[slot] = name
+        if (index == current && routeActive) {
+            pick()
+            io.onRoute(this)
+        }
+    }
+
+    private fun pick() {
+        val slot = if (current < 0) -1 else stepIndex.indexOf(current)
+        if (slot < 0) return
+        maneuver = stepType[slot]
+        road = stepRoad[slot]
+    }
+}

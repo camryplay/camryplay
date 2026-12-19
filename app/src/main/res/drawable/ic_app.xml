@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用图标：深色圆角底，一块屏幕，里面一个播放三角。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path
+        android:fillColor="#15171B"
+        android:pathData="M20,4h56a16,16 0,0 1,16 16v56a16,16 0,0 1,-16 16h-56a16,16 0,0 1,-16 -16v-56a16,16 0,0 1,16 -16z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#ECEDEF"
+        android:strokeWidth="4"
+        android:pathData="M27,28h42a5,5 0,0 1,5 5v30a5,5 0,0 1,-5 5h-42a5,5 0,0 1,-5 -5v-30a5,5 0,0 1,5 -5z" />
+    <path
+        android:fillColor="#4D7BEE"
+        android:pathData="M42.5,38.2a2,2 0,0 1,3 -1.7l14,8.1a2,2 0,0 1,0 3.5l-14,8.1a2,2 0,0 1,-3 -1.7z" />
+</vector>

@@ -10,9 +10,11 @@ plugins {
  * 文件名起成 lib*.so，系统才会在安装时把它解压到 app 的原生库目录里，从那里执行。
  */
 abstract class NativeBin @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
-    @get:InputFile abstract val source: RegularFileProperty
+    @get:InputFiles abstract val source: ConfigurableFileCollection
     @get:Input abstract val clang: Property<String>
     @get:Input abstract val binName: Property<String>
+    /** true 编成 JNI 动态库，false 编成可以直接执行的程序。 */
+    @get:Input abstract val shared: Property<Boolean>
     @get:OutputDirectory abstract val out: DirectoryProperty
 
     @TaskAction
@@ -21,12 +23,33 @@ abstract class NativeBin @Inject constructor(private val exec: ExecOperations) :
         for ((abi, target) in targets) {
             val dir = out.get().dir(abi).asFile
             dir.mkdirs()
+            val name = "lib${binName.get()}.so"
+            val kind = if (shared.get()) listOf("-fPIC", "-shared", "-Wl,-soname,$name", "-ldl") else listOf("-fPIE", "-pie")
             exec.exec {
                 commandLine(
-                    clang.get(), "--target=$target", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-fPIE", "-pie", "-s",
-                    "-o", File(dir, "lib${binName.get()}.so").path, source.get().asFile.path,
+                    listOf(clang.get(), "--target=$target", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-s") + kind +
+                        listOf("-o", File(dir, name).path) + source.files.map { it.path },
                 )
             }
+        }
+    }
+}
+
+/** 把 JNI 转接层编成电脑上能加载的库，单元测试用它对着电脑自带的加密库跑标准测试数据。 */
+abstract class HostJni @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:InputFile abstract val source: RegularFileProperty
+    @get:Input abstract val javaHome: Property<String>
+    @get:OutputFile abstract val library: RegularFileProperty
+
+    @TaskAction
+    fun build() {
+        val inc = File(javaHome.get(), "include")
+        exec.exec {
+            commandLine(
+                listOf("cc", "-std=c11", "-g", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-I${inc.path}") +
+                    inc.listFiles()!!.filter { it.isDirectory }.map { "-I${it.path}" } +
+                    listOf("-o", library.get().asFile.path, source.get().asFile.path),
+            )
         }
     }
 }
@@ -94,14 +117,35 @@ dependencies {
 val ndkBin = androidComponents.sdkComponents.ndkDirectory.map { it.dir("toolchains/llvm/prebuilt").asFile.listFiles()!!.first().resolve("bin") }
 
 val dhcpBin = tasks.register<NativeBin>("dhcpBin") {
-    source.set(file("src/main/jni/dhcp.c"))
+    source.from("src/main/jni/dhcp.c")
     clang.set(ndkBin.map { it.resolve("clang").path })
     binName.set("dhcp")
-    out.set(layout.buildDirectory.dir("nativeBin"))
+    shared.set(false)
+    out.set(layout.buildDirectory.dir("nativeBin/dhcp"))
+}
+
+val camryJni = tasks.register<NativeBin>("camryJni") {
+    source.from("src/main/jni/crypto.c", "src/main/jni/i2c.c")
+    clang.set(ndkBin.map { it.resolve("clang").path })
+    binName.set("camry")
+    shared.set(true)
+    out.set(layout.buildDirectory.dir("nativeBin/camry"))
 }
 
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(dhcpBin, NativeBin::out)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(camryJni, NativeBin::out)
+}
+
+val hostJni = tasks.register<HostJni>("hostJni") {
+    source.set(file("src/main/jni/crypto.c"))
+    javaHome.set(System.getProperty("java.home"))
+    library.set(layout.buildDirectory.file("hostTest/libcamry_host.so"))
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(hostJni)
+    systemProperty("camry.jni", hostJni.get().library.get().asFile.path)
 }
 
 val dhcpTest = tasks.register<HostCTest>("dhcpTest") {

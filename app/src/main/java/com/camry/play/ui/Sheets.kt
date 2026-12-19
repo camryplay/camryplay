@@ -154,7 +154,7 @@ fun exportSheet(a: MainActivity): View {
         right.add(r, MATCH, 62)
     }
     right.space()
-    right.add(a.label("仅调试模式可用", 20, c.mu))
+    right.add(if (com.camry.play.Share.running) a.label("仅调试模式可用", 20, c.mu) else a.label("热点还没有起来，现在打不开", 20, c.warn))
 
     val top = a.row(40, Gravity.FILL_VERTICAL)
     top.add(left)
