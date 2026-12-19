@@ -287,6 +287,7 @@ class Iap2Test {
         override fun onRoute(s: Iap2Session) { routes++ }
         override fun onClosed(reason: String) { closed = reason }
         override fun log(msg: String) { logs.add(msg) }
+        override val protocol = 3
         override fun certificate() = cert
         override fun sign(challenge: ByteArray): ByteArray? { this.challenge = challenge; return ByteArray(64) { 0x5A } }
 

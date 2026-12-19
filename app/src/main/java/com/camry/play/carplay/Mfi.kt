@@ -17,7 +17,7 @@ class Mfi(private val bus: Bus, private val sleep: (Long) -> Unit = { Thread.sle
         private set
 
     /** 鉴权协议的大版本（2 或 3），0 是还没读。 */
-    var protocol = 0
+    override var protocol = 0
         private set
 
     private val tmp = ByteArray(132)

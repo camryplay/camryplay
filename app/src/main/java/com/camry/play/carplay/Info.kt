@@ -1,0 +1,168 @@
+package com.camry.play.carplay
+
+/** 车机报给手机的设备信息（/info），以及触摸、媒体键这两个输入设备的定义。 */
+object Info {
+    const val SOURCE_VERSION = "950.7.1"
+
+    /** 能力位。现在还不收音频，所以去掉了和音频有关的那几位。 */
+    const val FEATURES = 0x615653AEE2L and 0x10004540A00L.inv()
+    const val STATUS_FLAGS = 4L
+
+    const val DISPLAY_UUID = "c0a1e7f2-5b1d-4c3e-9a70-000000000001"
+    const val TOUCH = "2a2a2a2a"
+    const val MEDIA = "2a2a2a2c"
+
+    // 媒体键上报的是这张表里的序号
+    const val KEY_NONE = 0
+    const val KEY_PLAY_PAUSE = 3
+    const val KEY_NEXT = 4
+    const val KEY_PREVIOUS = 5
+
+    class Config(
+        /** 手机上显示的车机名字、型号、厂商。 */
+        val name: String,
+        val model: String,
+        val manufacturer: String,
+        /** 车机的蓝牙地址，写成 AA:BB:… */
+        val bluetooth: String,
+        val width: Int,
+        val height: Int,
+        /** 屏幕的物理宽度（毫米）。报小了手机把界面画大，报大了画小：「显示大小」就是改它。 */
+        val widthMm: Int,
+        val fps: Int,
+        /** CarPlay 主屏上「回车机」那个图标：PNG（不超过 192 像素见方）和下面的字。 */
+        val icon: ByteArray?,
+        val iconLabel: String,
+    )
+
+    /** mDNS 里 features 的写法：低 32 位，高 32 位不是 0 时再跟一个。 */
+    fun featuresText(): String {
+        val low = "0x" + java.lang.Long.toHexString(FEATURES and 0xffffffffL)
+        val high = FEATURES ushr 32
+        return if (high == 0L) low else low + ",0x" + java.lang.Long.toHexString(high)
+    }
+
+    fun build(c: Config, id: Identity): ByteArray {
+        val area = linkedMapOf<String, Any?>("widthPixels" to c.width, "heightPixels" to c.height, "originXPixels" to 0, "originYPixels" to 0)
+        val view = LinkedHashMap(area)
+        view["safeArea"] = LinkedHashMap(area).also { it["drawUIOutsideSafeArea"] = true }
+        val display = linkedMapOf<String, Any?>(
+            "uuid" to DISPLAY_UUID,
+            "type" to 110,
+            "maxFPS" to c.fps,
+            "widthPixels" to c.width,
+            "heightPixels" to c.height,
+            "widthPhysical" to c.widthMm,
+            "heightPhysical" to (c.widthMm * c.height + c.width / 2) / c.width,
+            "features" to 8,                       // 高精度触摸屏
+            "primaryInputDevice" to 1,
+            "uiAppearanceMode" to 0,               // 外观跟着我们发的昼夜走
+            "uiAppearanceSetting" to 0,
+            "mapAppearanceMode" to 0,
+            "mapAppearanceSetting" to 0,
+            "viewAreas" to listOf(view),
+            "initialViewArea" to 0,
+            "viewAreaTransitionControl" to false,
+        )
+        fun resource(n: Int) = linkedMapOf<String, Any?>(
+            "resourceID" to n, "transferType" to 1, "transferPriority" to 100, "takeConstraint" to 100, "borrowConstraint" to 100, "unborrowConstraint" to 100,
+        )
+        val modes = linkedMapOf<String, Any?>(
+            "resources" to listOf(resource(1), resource(2)),          // 1 主屏，2 主音频
+            "appStates" to listOf(
+                linkedMapOf<String, Any?>("appStateID" to 2, "state" to false),      // 通话
+                linkedMapOf<String, Any?>("appStateID" to 1, "speechMode" to -1),    // 语音
+                linkedMapOf<String, Any?>("appStateID" to 3, "state" to false),      // 导航播报
+            ),
+        )
+        fun hid(uid: String, name: String, descriptor: ByteArray) = linkedMapOf<String, Any?>(
+            "uuid" to uid, "name" to name, "displayUUID" to DISPLAY_UUID, "hidDescriptor" to descriptor,
+            "hidVendorID" to 2, "hidProductID" to 1, "hidCountryCode" to 0,
+        )
+        val info = linkedMapOf<String, Any?>(
+            "sourceVersion" to SOURCE_VERSION,
+            "features" to FEATURES,
+            "statusFlags" to STATUS_FLAGS,
+            "model" to c.model,
+            "manufacturer" to c.manufacturer,
+            "deviceID" to id.deviceId,
+            "bluetoothIDs" to listOf(c.bluetooth),
+            "name" to c.name,
+            "rightHandDrive" to false,
+            "keepAliveLowPower" to false,
+            "keepAliveSendStatsAsBody" to false,
+            "modes" to modes,
+            "extendedFeatures" to listOf("vocoderInfo", "enhancedRequestCarUI"),
+            "displays" to listOf(display),
+            "hidDevices" to listOf(hid(TOUCH, "Touchscreen", touchDescriptor(c.width, c.height)), hid(MEDIA, "Media Keys", MEDIA_DESCRIPTOR)),
+        )
+        if (c.icon != null) {
+            info["oemIconVisible"] = true
+            info["oemIconLabel"] = c.iconLabel
+            info["oemIcons"] = listOf(linkedMapOf<String, Any?>("imageData" to c.icon, "widthPixels" to 192, "heightPixels" to 192, "prerendered" to true))
+        }
+        return Plist.encode(info)
+    }
+
+    private fun bytes(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
+
+    /**
+     * 触摸屏：两个手指，每个手指是 1 字节序号、1 位按下（补 7 位）、16 位 X、16 位 Y，
+     * 坐标范围就是屏幕的像素。
+     */
+    fun touchDescriptor(width: Int, height: Int): ByteArray {
+        val finger = bytes(
+            0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02,                         // 数字化仪 / 手指
+            0x09, 0x38, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,             // 序号，8 位
+            0x15, 0x00, 0x25, 0x01, 0x09, 0x33, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,   // 按下，1 位
+            0x95, 0x07, 0x81, 0x03,                                     // 补 7 位
+            0x05, 0x01, 0x26, width and 0xff, width shr 8, 0x09, 0x30, 0x75, 0x10, 0x95, 0x01, 0x81, 0x02,   // X
+            0x26, height and 0xff, height shr 8, 0x09, 0x31, 0x81, 0x02,                                      // Y
+            0xC0,
+        )
+        return bytes(0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01) + finger + finger + bytes(0xC0)
+    }
+
+    /** 媒体键：1 字节，值是序号：1 播放、2 暂停、3 播放暂停、4 下一首、5 上一首、6 是 0x29E。 */
+    val MEDIA_DESCRIPTOR: ByteArray = bytes(
+        0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x06, 0x05, 0x0C,
+        0x0A, 0x00, 0x00, 0x0A, 0xB0, 0x00, 0x0A, 0xB1, 0x00, 0x0A, 0xCD, 0x00, 0x0A, 0xB5, 0x00, 0x0A, 0xB6, 0x00, 0x0A, 0x9E, 0x02,
+        0x75, 0x08, 0x95, 0x01, 0x81, 0x00, 0xC0,
+    )
+}
+
+/**
+ * 两个手指的触摸报告，12 字节，每个手指 6 字节：序号、是否按下、X、Y（低位在前）。
+ * 手指从按下到抬起一直占同一个位置；抬起时带着最后的坐标报一次，之后那个位置清空。
+ * 第三个手指不管。只在主线程用。
+ */
+class TouchReport {
+    val bytes = ByteArray(12).also { it[6] = 1 }
+    private val owner = intArrayOf(-1, -1)
+
+    /** 更新一个手指。[pointer] 是系统给这个手指的编号。有变化返回 true。 */
+    fun set(pointer: Int, down: Boolean, x: Int, y: Int): Boolean {
+        var slot = if (owner[0] == pointer) 0 else if (owner[1] == pointer) 1 else -1
+        if (slot < 0) {
+            if (!down) return false
+            slot = if (owner[0] < 0) 0 else if (owner[1] < 0) 1 else return false
+            owner[slot] = pointer
+        }
+        val o = slot * 6
+        bytes[o + 1] = if (down) 1 else 0
+        bytes[o + 2] = x.toByte()
+        bytes[o + 3] = (x shr 8).toByte()
+        bytes[o + 4] = y.toByte()
+        bytes[o + 5] = (y shr 8).toByte()
+        if (!down) owner[slot] = -1
+        return true
+    }
+
+    /** 发出去以后调：把已经抬起的手指的位置清空。 */
+    fun sent() {
+        for (slot in 0..1) if (owner[slot] < 0) {
+            val o = slot * 6
+            for (i in 1..5) bytes[o + i] = 0
+        }
+    }
+}

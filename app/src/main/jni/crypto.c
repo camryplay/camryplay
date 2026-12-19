@@ -85,7 +85,7 @@ JNIEXPORT void JNICALL Java_com_camry_play_carplay_Crypto_aeadFree(JNIEnv *env, 
 static jint run(JNIEnv *env, int seal, jlong h, jbyteArray jnonce, jbyteArray jad, jint ad_off, jint ad_len, uint8_t *p,
                 jint len, jint room) {
     aead_t *a = (aead_t *)(intptr_t)h;
-    uint8_t nonce[NONCE], ad[64];
+    uint8_t nonce[NONCE], ad[160];
     if (!a || !p || len < 0 || (*env)->GetArrayLength(env, jnonce) != NONCE) return -1;
     if (seal ? len > room - TAG : (len < TAG || len > room)) return -1;
     if (ad_len < 0 || ad_len > (jint)sizeof ad || ad_off < 0) return -1;

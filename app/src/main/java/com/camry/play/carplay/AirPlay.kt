@@ -1,0 +1,680 @@
+package com.camry.play.carplay
+
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * 投屏接收端的控制面。监听一直开着，手机每次连上来是一个会话：
+ * 握手 → 设备信息 → 建会话（事件通道、对时）→ 建流（画面、iAP2 隧道）。
+ * 每条连接一个线程，都阻塞在读上，没有轮询。画面那条线上每帧不分配内存。
+ * 音频流现在一律不接（设备信息里也没有报音频）。
+ */
+class AirPlay(
+    private val cfg: Info.Config,
+    private val id: Identity,
+    private val store: PairStore,
+    private val auth: Iap2Session.Auth,
+    private val random: (Int) -> ByteArray,
+    private val host: Host,
+) {
+    interface Host {
+        fun log(msg: String)
+
+        /** 手机过了握手，会话开始。 */
+        fun onSession(phone: String)
+
+        /** 手机说可以开始了（RECORD）。 */
+        fun onRecord()
+
+        /** 手机发来的命令：duckAudio、unduckAudio、requestUI、disableBluetooth、modesChanged…… */
+        fun onCommand(type: String, params: Map<*, *>?)
+
+        /** 隧道里手机发来的 iAP2 字节。buf 只在这次调用里有效。 */
+        fun onTunnel(buf: ByteArray, off: Int, len: Int)
+
+        /** 画面流的解码参数（avcC 记录）。 */
+        fun onVideoConfig(buf: ByteArray, off: Int, len: Int)
+
+        /** 一帧画面，已经是起始码格式。buf 只在这次调用里有效。time 是手机给的 NTP 时间。 */
+        fun onVideoFrame(buf: ByteArray, off: Int, len: Int, time: Long)
+
+        /** 会话结束。监听还开着，手机可以再连。 */
+        fun onSessionEnd(reason: String)
+    }
+
+    private companion object {
+        const val PLIST = "application/x-apple-binary-plist"
+        const val TLV = "application/pairing+tlv8"
+        const val OCTETS = "application/octet-stream"
+        const val TUNNEL_CLIENT = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
+        const val MAX_FRAME = 8 shl 20
+        const val NTP_OFFSET = 2208988800L
+        val MARK = ByteArray(12) { 0xA5.toByte() }
+    }
+
+    @Volatile
+    private var server: ServerSocket? = null
+
+    @Volatile
+    private var session: Session? = null
+
+    /** 昼夜是手机一连上事件通道就要知道的，先记着。 */
+    @Volatile
+    private var night = false
+
+    val port: Int get() = server?.localPort ?: 0
+
+    /** 开始监听。[port] 给 0 由系统挑。返回实际的端口。 */
+    fun start(port: Int = 7000, address: InetAddress? = null): Int {
+        val s = ServerSocket(port, 2, address)
+        server = s
+        Thread({ accept(s) }, "airplay").start()
+        return s.localPort
+    }
+
+    fun stop() {
+        val s = server ?: return
+        server = null
+        quiet { s.close() }
+        session?.end("已停止")
+    }
+
+    /** 一次只有一个会话。过了握手的才算数：新的过了握手，旧的让位；没过握手的连接碰不到正在用的会话。 */
+    @Synchronized
+    private fun current(x: Session) {
+        val old = session
+        session = x
+        old?.end("手机重新连接")
+    }
+
+    private fun accept(s: ServerSocket) {
+        while (!s.isClosed) {
+            val c = try {
+                s.accept()
+            } catch (e: IOException) {
+                break
+            }
+            val x = Session(c)
+            Thread({
+                x.run()
+                synchronized(this) { if (session === x) session = null }
+            }, "airplay-control").start()
+        }
+    }
+
+    private inline fun quiet(f: () -> Unit) {
+        try {
+            f()
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---------------------------------------------------------------- 发给手机
+
+    fun nightMode(on: Boolean) {
+        night = on
+        session?.command("setNightMode", mapOf("nightMode" to on))
+    }
+
+    /** 触摸：[report] 是 [TouchReport] 的 12 字节。每次移动都调，不分配内存。 */
+    fun touch(report: ByteArray) {
+        session?.touch(report)
+    }
+
+    /** 媒体键按一下：发序号，再发 0。 */
+    fun mediaKey(key: Int) {
+        val s = session ?: return
+        s.hid(Info.MEDIA, byteArrayOf(key.toByte()))
+        s.hid(Info.MEDIA, byteArrayOf(0))
+    }
+
+    /** 让手机重发一个关键帧（解码卡住时）。 */
+    fun forceKeyFrame() {
+        session?.command("forceKeyFrame", null)
+    }
+
+    /** 往 iAP2 隧道里发字节。 */
+    fun tunnelWrite(buf: ByteArray, len: Int) {
+        session?.command("iAPSendMessage", mapOf("data" to buf.copyOf(len)))
+    }
+
+    // ---------------------------------------------------------------- 一个会话
+
+    private inner class Session(private val control: Socket) {
+        private val peer: InetAddress = control.inetAddress
+        private val pairing = Pairing(id, store, random)
+        @Volatile
+        private var frames: Frames? = null
+
+        @Volatile
+        private var shared: ByteArray? = null
+        private val out: OutputStream = control.getOutputStream()
+
+        @Volatile
+        private var ended = false
+        private val closers = ArrayList<java.io.Closeable>()
+
+        @Volatile
+        private var eventFrames: Frames? = null
+        private var eventOut: OutputStream? = null
+        private var cseq = 0
+
+        // 触摸命令整条预先拼好，每次只改 CSeq 和 12 字节报告
+        private val touchHead = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ".toByteArray(Charsets.US_ASCII)
+        private val touchBody = Plist.encode(linkedMapOf("type" to "hidSendReport", "uuid" to Info.TOUCH, "hidReport" to MARK))
+        private val touchAt = indexOf(touchBody, MARK)
+        private val touchMsg = ByteArray(touchHead.size + 40 + touchBody.size)
+
+        fun run() {
+            var reason = "手机断开了连接"
+            try {
+                control.tcpNoDelay = true
+                control.keepAlive = true
+                control.soTimeout = 15000          // 握手要在 15 秒内走完；过了握手就不限了
+                serve(control.getInputStream())
+            } catch (e: java.net.SocketTimeoutException) {
+                reason = "握手超时"
+            } catch (e: IOException) {
+                reason = e.message ?: "连接出错"
+            } catch (e: Plist.Bad) {
+                reason = "手机发来的数据不对：${e.message}"
+            }
+            end(reason)
+            frames?.closeRead()
+        }
+
+        fun end(reason: String) {
+            synchronized(this) {
+                if (ended) return
+                ended = true
+            }
+            quiet { control.close() }
+            synchronized(closers) {
+                for (c in closers) quiet { c.close() }
+                closers.clear()
+            }
+            frames?.closeWrite()
+            eventFrames?.closeWrite()
+            if (shared != null) host.onSessionEnd(reason)
+        }
+
+        private fun <T : java.io.Closeable> own(c: T): T {
+            synchronized(closers) { closers.add(c) }
+            if (ended) quiet { c.close() }
+            return c
+        }
+
+        // ------------------------------------------------------------ 控制连接
+
+        private var rbuf = ByteArray(4096)
+        private var rlen = 0
+
+        private fun serve(input: InputStream) {
+            while (true) {
+                val f = frames
+                if (f == null) {
+                    grow(1024)
+                    val n = input.read(rbuf, rlen, rbuf.size - rlen)
+                    if (n < 0) return
+                    rlen += n
+                } else {
+                    val n = f.read(input)
+                    if (n < 0) return
+                    grow(n)
+                    System.arraycopy(f.buf, 0, rbuf, rlen, n)
+                    rlen += n
+                }
+                while (request()) Unit
+            }
+        }
+
+        private fun grow(n: Int) {
+            if (rlen + n <= rbuf.size) return
+            if (rlen + n > (1 shl 20)) throw IOException("请求太大")
+            rbuf = rbuf.copyOf(maxOf(rbuf.size * 2, rlen + n))
+        }
+
+        /** 缓冲区里有一条完整的请求就处理掉，返回 true。 */
+        private fun request(): Boolean {
+            val end = headerEnd(rbuf, rlen)
+            if (end < 0) return false
+            val head = String(rbuf, 0, end, Charsets.ISO_8859_1)
+            val length = header(head, "content-length")?.toIntOrNull() ?: 0
+            if (length < 0 || length > (1 shl 20)) throw IOException("请求太大")
+            if (rlen < end + 4 + length) return false
+            val body = rbuf.copyOfRange(end + 4, end + 4 + length)
+            val total = end + 4 + length
+            System.arraycopy(rbuf, total, rbuf, 0, rlen - total)
+            rlen -= total
+
+            val line = head.substringBefore("\r\n").split(' ')
+            if (line.size != 3) throw IOException("请求行不对")
+            handle(line[0], line[1], line[2], header(head, "cseq"), body)
+            return true
+        }
+
+        private fun reply(protocol: String, cseq: String?, status: String, type: String?, body: ByteArray?) {
+            val h = StringBuilder(128)
+            h.append(protocol).append(' ').append(status).append("\r\n")
+            if (cseq != null) h.append("CSeq: ").append(cseq).append("\r\n")
+            if (type != null) h.append("Content-Type: ").append(type).append("\r\n")
+            h.append("Content-Length: ").append(body?.size ?: 0).append("\r\n\r\n")
+            val head = h.toString().toByteArray(Charsets.ISO_8859_1)
+            val all = if (body == null) head else head + body
+            val f = frames
+            if (f == null) {
+                out.write(all)
+                out.flush()
+            } else {
+                f.write(out, all, 0, all.size)
+            }
+        }
+
+        private fun handle(method: String, path: String, protocol: String, cseq: String?, body: ByteArray) {
+            fun ok(type: String? = null, data: ByteArray? = null) = reply(protocol, cseq, "200 OK", type, data)
+            when {
+                path.endsWith("/pair-setup") -> ok(TLV, pairing.setup(body))
+                path.endsWith("/pair-verify") -> {
+                    ok(TLV, pairing.verify(body))
+                    val s = pairing.shared
+                    if (s != null && shared == null) {
+                        // 这一条回完，后面两个方向都加密。密钥的名字是从手机那头看的：它「写」的我们来读
+                        shared = s
+                        frames = Frames(s, "Control-Salt", "Control-Write-Encryption-Key", "Control-Read-Encryption-Key")
+                        control.soTimeout = 0
+                        current(this)
+                        host.onSession(peer.hostAddress ?: "")
+                    }
+                }
+                path.endsWith("/info") -> ok(PLIST, Info.build(cfg, id))
+                // 下面这些都要用握手换出来的密钥
+                shared == null && (method == "SETUP" || path.endsWith("/auth-setup")) -> throw IOException("手机没过握手就发了 $method")
+                path.endsWith("/auth-setup") -> {
+                    val r = authSetup(body)
+                    if (r == null) reply(protocol, cseq, "400 Bad Request", null, null) else ok(OCTETS, r)
+                }
+                method == "SETUP" -> {
+                    val p = Plist.decode(body) as? Map<*, *> ?: throw Plist.Bad("SETUP 不是字典")
+                    val streams = p["streams"] as? List<*>
+                    ok(PLIST, Plist.encode(if (streams == null) setupSession(p) else setupStreams(streams)))
+                }
+                method == "RECORD" -> {
+                    ok()
+                    host.onRecord()
+                }
+                method == "POST" && path.endsWith("/command") -> {
+                    ok()
+                    val p = (if (body.isEmpty()) null else Plist.decode(body)) as? Map<*, *>
+                    val type = p?.get("type") as? String
+                    if (type != null) host.onCommand(type, p["params"] as? Map<*, *>)
+                }
+                method == "TEARDOWN" -> {
+                    ok()
+                    val p = (if (body.isEmpty()) null else Plist.decode(body)) as? Map<*, *>
+                    // 只拆个别流的（音频）现在没有；整个会话的拆除等手机关连接
+                    if (p?.get("streams") == null) host.log("手机要求结束会话")
+                }
+                else -> ok()      // feedback、GET_PARAMETER、SET_PARAMETER、OPTIONS……一律回空
+            }
+        }
+
+        /**
+         * 投屏这一侧的苹果鉴权：和手机再换一次临时密钥，让鉴权芯片对两个公钥的摘要签名，
+         * 签名用换出来的密钥做 AES-CTR 加密后连同证书一起回给手机。
+         */
+        private fun authSetup(body: ByteArray): ByteArray? {
+            if (body.size != 33 || body[0].toInt() != 1) return null
+            val theirs = body.copyOfRange(1, 33)
+            val priv = random(32)
+            val pub = Crypto.x25519Public(priv)
+            val secret = ByteArray(32)
+            if (!Crypto.x25519(secret, priv, theirs)) return null
+            val cert = auth.certificate() ?: throw IOException("读不出鉴权芯片的证书")
+            val digest = MessageDigest.getInstance(if (auth.protocol >= 3) "SHA-256" else "SHA-1").digest(pub + theirs)
+            val sig = auth.sign(digest) ?: throw IOException("鉴权芯片没有给出签名")
+            val sha = MessageDigest.getInstance("SHA-1")
+            val key = sha.digest("AES-KEY".toByteArray(Charsets.US_ASCII) + secret).copyOf(16)
+            val iv = sha.digest("AES-IV".toByteArray(Charsets.US_ASCII) + secret).copyOf(16)
+            val aes = Cipher.getInstance("AES/CTR/NoPadding")
+            aes.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+            val enc = aes.doFinal(sig)
+            return pub + be32(cert.size) + cert + be32(enc.size) + enc
+        }
+
+        private fun be32(v: Int) = byteArrayOf((v shr 24).toByte(), (v shr 16).toByte(), (v shr 8).toByte(), v.toByte())
+
+        // ------------------------------------------------------------ 建会话：事件通道和对时
+
+        private fun setupSession(p: Map<*, *>): Map<String, Any?> {
+            host.log("手机：${p["name"]} ${p["model"]} iOS ${p["osVersion"]}")
+            val events = own(ServerSocket(0, 1))
+            val timing = own(DatagramSocket())
+            thread("airplay-event") { serveEvents(events) }
+            thread("airplay-time") { serveTiming(timing) }
+            val r = linkedMapOf<String, Any?>(
+                "timingPort" to timing.localPort,
+                "eventPort" to events.localPort,
+                "enabledFeatures" to listOf("iAPChannel", "viewAreas"),
+            )
+            if (p["keepAliveLowPower"] == true || p["keepAliveLowPower"] == 1L) {
+                // 手机要一个保活端口：开着就行，发来的东西不用看
+                r["keepAlivePort"] = own(DatagramSocket()).localPort
+            }
+            return r
+        }
+
+        private fun thread(name: String, body: () -> Unit) {
+            Thread({
+                try {
+                    body()
+                } catch (e: IOException) {
+                    end(name + "：" + (e.message ?: "出错"))
+                }
+            }, name).start()
+        }
+
+        /** 等手机连上某个流的端口。只认控制连接的那个地址。 */
+        private fun acceptPeer(s: ServerSocket): Socket {
+            while (true) {
+                val c = s.accept()
+                if (c.inetAddress == peer) {
+                    quiet { s.close() }
+                    return own(c)
+                }
+                quiet { c.close() }
+            }
+        }
+
+        private fun serveEvents(listener: ServerSocket) {
+            val c = acceptPeer(listener)
+            c.tcpNoDelay = true
+            // 这条通道上密钥的名字是从车机这头看的
+            val f = Frames(shared!!, "Events-Salt", "Events-Read-Encryption-Key", "Events-Write-Encryption-Key")
+            eventOut = c.getOutputStream()
+            eventFrames = f
+            if (ended) f.closeWrite()
+            command("setNightMode", mapOf("nightMode" to night))
+            try {
+                val input = c.getInputStream()
+                val text = StringBuilder()
+                while (true) {
+                    val n = f.read(input)
+                    if (n < 0) break
+                    // 手机对我们命令的应答不用看；它要是在这条通道上发请求，回一个 200
+                    text.append(String(f.buf, 0, n, Charsets.ISO_8859_1))
+                    while (true) {
+                        val end = text.indexOf("\r\n\r\n")
+                        if (end < 0) break
+                        val head = text.substring(0, end)
+                        val length = header(head, "content-length")?.toIntOrNull() ?: 0
+                        if (text.length < end + 4 + length) break
+                        text.delete(0, end + 4 + length)
+                        if (!head.startsWith("RTSP/")) {
+                            val reply = "RTSP/1.0 200 OK\r\nCSeq: ${header(head, "cseq") ?: "0"}\r\nContent-Length: 0\r\n\r\n".toByteArray(Charsets.US_ASCII)
+                            f.write(eventOut!!, reply, 0, reply.size)
+                        }
+                    }
+                }
+                end("事件通道断了")
+            } finally {
+                f.closeRead()
+            }
+        }
+
+        fun command(type: String, params: Map<String, Any?>?) {
+            val p = linkedMapOf<String, Any?>("type" to type)
+            if (params != null) p["params"] = params
+            post(Plist.encode(p))
+        }
+
+        fun hid(uid: String, report: ByteArray) = post(Plist.encode(linkedMapOf("type" to "hidSendReport", "uuid" to uid, "hidReport" to report)))
+
+        @Synchronized
+        private fun post(body: ByteArray) {
+            val f = eventFrames ?: return
+            val o = eventOut ?: return
+            val head = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ${body.size}\r\nCSeq: ${++cseq}\r\n\r\n".toByteArray(Charsets.US_ASCII)
+            try {
+                f.write(o, head + body, 0, head.size + body.size)
+            } catch (e: IOException) {
+                end("事件通道断了")
+            }
+        }
+
+        /** 触摸走的是同一条命令，但整条消息是预先拼好的：填上长度、序号和报告就发，不经过 plist 编码。 */
+        @Synchronized
+        fun touch(report: ByteArray) {
+            val f = eventFrames ?: return
+            val o = eventOut ?: return
+            var n = touchHead.size
+            System.arraycopy(touchHead, 0, touchMsg, 0, n)
+            n = digits(touchMsg, n, touchBody.size)
+            n = ascii(touchMsg, n, "\r\nCSeq: ")
+            n = digits(touchMsg, n, ++cseq)
+            n = ascii(touchMsg, n, "\r\n\r\n")
+            System.arraycopy(touchBody, 0, touchMsg, n, touchBody.size)
+            System.arraycopy(report, 0, touchMsg, n + touchAt, 12)
+            try {
+                f.write(o, touchMsg, 0, n + touchBody.size)
+            } catch (e: IOException) {
+                end("事件通道断了")
+            }
+        }
+
+        private fun ascii(b: ByteArray, at: Int, s: String): Int {
+            for (i in s.indices) b[at + i] = s[i].code.toByte()
+            return at + s.length
+        }
+
+        private fun digits(b: ByteArray, at: Int, v: Int): Int {
+            var n = 1
+            var t = v
+            while (t >= 10) {
+                t /= 10
+                n++
+            }
+            t = v
+            for (i in n - 1 downTo 0) {
+                b[at + i] = ('0'.code + t % 10).toByte()
+                t /= 10
+            }
+            return at + n
+        }
+
+        /** 对时：手机问一次答一次，把它的发送时间抄回去，再填上我们收到和发出的时间。 */
+        private fun serveTiming(s: DatagramSocket) {
+            val buf = ByteArray(64)
+            val packet = DatagramPacket(buf, buf.size)
+            while (true) {
+                packet.length = buf.size
+                s.receive(packet)
+                if (packet.length < 32 || buf[1] != 0xD2.toByte()) continue
+                buf[1] = 0xD3.toByte()
+                System.arraycopy(buf, 24, buf, 8, 8)
+                val now = ntp()
+                for (i in 0 until 8) {
+                    val b = (now ushr (56 - 8 * i)).toByte()
+                    buf[16 + i] = b
+                    buf[24 + i] = b
+                }
+                packet.length = 32
+                s.send(packet)
+            }
+        }
+
+        private fun ntp(): Long {
+            val ms = System.currentTimeMillis()
+            return ((ms / 1000 + NTP_OFFSET) shl 32) or ((ms % 1000 shl 32) / 1000)
+        }
+
+        // ------------------------------------------------------------ 建流
+
+        private fun setupStreams(streams: List<*>): Map<String, Any?> {
+            val accepted = ArrayList<Any?>()
+            for (x in streams) {
+                val s = x as? Map<*, *> ?: continue
+                val type = (s["type"] as? Long)?.toInt() ?: continue
+                val conn = s["streamConnectionID"] as? Long
+                if (type == 110 && conn != null) {
+                    val listener = own(ServerSocket(0, 1))
+                    val key = streamKey(conn.toULong().toString())
+                    thread("airplay-screen") { serveScreen(listener, key) }
+                    accepted.add(linkedMapOf<String, Any?>("type" to 110, "dataPort" to listener.localPort))
+                } else if (type == 130 && TUNNEL_CLIENT.equals(s["clientTypeUUID"] as? String, ignoreCase = true) && s["seed"] is Long) {
+                    val listener = own(ServerSocket(0, 1))
+                    // 隧道的密钥用的是 seed，不是连接号
+                    val salt = "DataStream-Salt" + (s["seed"] as Long).toULong().toString()
+                    thread("airplay-iap") { serveTunnel(listener, salt) }
+                    val r = linkedMapOf<String, Any?>("type" to 130, "streamID" to 1, "dataPort" to listener.localPort)
+                    if (conn != null) r["streamConnectionID"] = conn
+                    accepted.add(r)
+                } else {
+                    host.log("没有接的流：类型 $type ${s["audioType"] ?: ""}")
+                }
+            }
+            return linkedMapOf("streams" to accepted)
+        }
+
+        private fun streamKey(id: String) = Crypto.hkdf(shared!!, "DataStream-Salt$id", "DataStream-Output-Encryption-Key")
+
+        /**
+         * 画面流：128 字节的头加内容。头里是内容长度、类型（0 画面、1 解码参数、2 心跳）和时间。
+         * 画面是加密的，整个头当附加数据；解出来是一串「4 字节长度 + NAL」，把长度原地改成起始码。
+         */
+        private fun serveScreen(listener: ServerSocket, key: ByteArray) {
+            val c = acceptPeer(listener)
+            val ctx = Crypto.aeadNew(key)
+            try {
+                c.receiveBufferSize = 256 * 1024
+                val input = c.getInputStream()
+                val head = ByteArray(128)
+                val nonce = ByteArray(12)
+                var body = ByteArray(256 * 1024)
+                var count = 0L
+                while (Frames.readFully(input, head, 0, 128)) {
+                    // 开始有数据以后，手机没东西画也大约每秒发一个心跳：5 秒什么都没有就是手机不在了
+                    if (count == 0L) c.soTimeout = 5000
+                    val size = (head[0].toInt() and 0xff) or (head[1].toInt() and 0xff shl 8) or (head[2].toInt() and 0xff shl 16) or (head[3].toInt() and 0xff shl 24)
+                    if (size < 0 || size > MAX_FRAME) throw IOException("画面帧太大")
+                    if (size > body.size) body = ByteArray(maxOf(size, body.size * 2))
+                    if (!Frames.readFully(input, body, 0, size)) break
+                    when (head[4].toInt()) {
+                        0 -> {
+                            Frames.counter(nonce, count++)
+                            val n = Crypto.open(ctx, nonce, head, 0, 128, body, 0, size)
+                            if (n < 0) throw IOException("画面解密校验不过")
+                            if (!startCodes(body, n)) throw IOException("画面数据不成形")
+                            var time = 0L
+                            for (i in 15 downTo 8) time = time shl 8 or (head[i].toLong() and 0xff)
+                            host.onVideoFrame(body, 0, n, time)
+                        }
+                        1 -> {
+                            val at = indexOf(body, AVCC, size)
+                            if (at >= 0) host.onVideoConfig(body, at + 4, size - at - 4) else host.onVideoConfig(body, 0, size)
+                        }
+                    }
+                }
+                end("画面流断了")
+            } catch (e: java.net.SocketTimeoutException) {
+                end("手机 5 秒没有任何数据")
+            } finally {
+                Crypto.aeadFree(ctx)
+            }
+        }
+
+        private val AVCC = "avcC".toByteArray(Charsets.US_ASCII)
+
+        /** 把每个 NAL 前面的 4 字节长度改成 00 00 00 01。长度对不上返回 false。 */
+        private fun startCodes(b: ByteArray, n: Int): Boolean {
+            var p = 0
+            while (p < n) {
+                if (n - p < 4) return false
+                val len = (b[p].toInt() and 0xff shl 24) or (b[p + 1].toInt() and 0xff shl 16) or (b[p + 2].toInt() and 0xff shl 8) or (b[p + 3].toInt() and 0xff)
+                if (len < 0 || len > n - p - 4) return false
+                b[p] = 0
+                b[p + 1] = 0
+                b[p + 2] = 0
+                b[p + 3] = 1
+                p += 4 + len
+            }
+            return true
+        }
+
+        /** iAP2 隧道（手机 → 车机这个方向）：加密帧里是一个个带 32 字节头的包，命令是 comm 的才是 iAP2 数据。 */
+        private fun serveTunnel(listener: ServerSocket, salt: String) {
+            val c = acceptPeer(listener)
+            val f = Frames(shared!!, salt, "DataStream-Output-Encryption-Key", null)
+            try {
+                val input = c.getInputStream()
+                var buf = ByteArray(4096)
+                var len = 0
+                while (true) {
+                    val n = f.read(input)
+                    if (n < 0) break
+                    if (len + n > buf.size) {
+                        if (len + n > (1 shl 20)) throw IOException("隧道里的包太大")
+                        buf = buf.copyOf(maxOf(buf.size * 2, len + n))
+                    }
+                    System.arraycopy(f.buf, 0, buf, len, n)
+                    len += n
+                    var p = 0
+                    while (len - p >= 32) {
+                        val size = (buf[p].toInt() and 0xff shl 24) or (buf[p + 1].toInt() and 0xff shl 16) or (buf[p + 2].toInt() and 0xff shl 8) or (buf[p + 3].toInt() and 0xff)
+                        if (size < 32 || size > (1 shl 20)) throw IOException("隧道里的包不成形")
+                        if (len - p < size) break
+                        if (buf[p + 16] == 'c'.code.toByte() && buf[p + 17] == 'o'.code.toByte() && buf[p + 18] == 'm'.code.toByte() && buf[p + 19] == 'm'.code.toByte()) {
+                            host.onTunnel(buf, p + 32, size - 32)
+                        }
+                        p += size
+                    }
+                    System.arraycopy(buf, p, buf, 0, len - p)
+                    len -= p
+                }
+                end("iAP2 隧道断了")
+            } finally {
+                f.closeRead()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 小工具
+
+    private fun headerEnd(b: ByteArray, n: Int): Int {
+        for (i in 0..n - 4) if (b[i] == 13.toByte() && b[i + 1] == 10.toByte() && b[i + 2] == 13.toByte() && b[i + 3] == 10.toByte()) return i
+        return -1
+    }
+
+    /** 取一个请求头的值，名字不分大小写。 */
+    private fun header(head: String, name: String): String? {
+        var at = head.indexOf("\r\n")
+        while (at >= 0) {
+            val next = head.indexOf("\r\n", at + 2)
+            val line = if (next < 0) head.substring(at + 2) else head.substring(at + 2, next)
+            val colon = line.indexOf(':')
+            if (colon > 0 && line.substring(0, colon).trim().equals(name, ignoreCase = true)) return line.substring(colon + 1).trim()
+            at = next
+        }
+        return null
+    }
+
+    private fun indexOf(b: ByteArray, what: ByteArray, n: Int = b.size): Int {
+        var i = 0
+        while (i + what.size <= n) {
+            var k = 0
+            while (k < what.size && b[i + k] == what[k]) k++
+            if (k == what.size) return i
+            i++
+        }
+        return -1
+    }
+}

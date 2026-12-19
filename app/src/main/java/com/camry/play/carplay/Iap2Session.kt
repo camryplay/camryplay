@@ -32,6 +32,8 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
 
     /** 苹果鉴权芯片。两个调用都可能要等上一会儿。 */
     interface Auth {
+        /** 芯片的鉴权协议大版本：2 或 3。 */
+        val protocol: Int
         fun certificate(): ByteArray?
         fun sign(challenge: ByteArray): ByteArray?
     }

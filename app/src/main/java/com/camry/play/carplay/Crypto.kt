@@ -44,7 +44,7 @@ object Crypto {
 
     /**
      * 原地加密 buf[off, off+len)，后面再写 16 字节校验（所以 buf 在 off+len 之后要留 16 字节）。
-     * nonce 是 12 字节；附加数据最多 64 字节。返回密文加校验的长度，失败返回 -1。
+     * nonce 是 12 字节；附加数据最多 160 字节。返回密文加校验的长度，失败返回 -1。
      */
     @JvmStatic
     external fun seal(ctx: Long, nonce: ByteArray, ad: ByteArray?, adOff: Int, adLen: Int, buf: ByteArray, off: Int, len: Int): Int
@@ -56,6 +56,28 @@ object Crypto {
     /** 同 [open]，在直接缓冲区上做（解码器的输入缓冲区）。off 从缓冲区开头算，不看 position。 */
     @JvmStatic
     external fun openDirect(ctx: Long, nonce: ByteArray, ad: ByteArray?, adOff: Int, adLen: Int, buf: ByteBuffer, off: Int, len: Int): Int
+
+    /** 一次性的加密：建上下文、加密、释放。只用在配对这种一次连接算几回的地方。 */
+    fun sealOnce(key: ByteArray, nonce: ByteArray, plain: ByteArray): ByteArray? {
+        val ctx = aeadNew(key)
+        if (ctx == 0L) return null
+        val buf = plain.copyOf(plain.size + TAG)
+        val n = seal(ctx, nonce, null, 0, 0, buf, 0, plain.size)
+        aeadFree(ctx)
+        return if (n == buf.size) buf else null
+    }
+
+    fun openOnce(key: ByteArray, nonce: ByteArray, sealed: ByteArray): ByteArray? {
+        val ctx = aeadNew(key)
+        if (ctx == 0L) return null
+        val buf = sealed.clone()
+        val n = open(ctx, nonce, null, 0, 0, buf, 0, buf.size)
+        aeadFree(ctx)
+        return if (n >= 0) buf.copyOf(n) else null
+    }
+
+    /** 12 字节的 nonce：前 4 字节 0，后 8 字节是一个 ASCII 标签。 */
+    fun label(text: String): ByteArray = ByteArray(4) + text.toByteArray(Charsets.US_ASCII)
 
     /** out = X25519(私钥, 对方公钥)，三个都是 32 字节。 */
     @JvmStatic

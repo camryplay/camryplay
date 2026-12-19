@@ -13,7 +13,7 @@ import java.net.Socket
  * 一次只服务一个请求，只认四个地址，其余一律 404。
  */
 object Share {
-    const val PORT = 8080
+    const val PORT = 8989
 
     @Volatile
     private var server: ServerSocket? = null
