@@ -123,6 +123,76 @@ class AirPlayTest {
         assertNotNull(Tlv8.decode(q.setup(tlv(state(3), 3 to ByteArray(384), 4 to ByteArray(64))))[7])   // A 是 0
     }
 
+    @Test
+    fun outboxKeepsOrderAndNeverBlocks() {
+        val box = com.camry.play.carplay.Outbox(4)
+        val got = ByteArray(12)
+        val a = byteArrayOf(1); val b = byteArrayOf(2)
+        fun report(n: Int) = ByteArray(12) { n.toByte() }
+        assertTrue(box.command(a))
+        box.touch(report(7))
+        assertTrue(box.command(b))
+        box.touch(report(8))
+        // 满了：最新那一格是触摸，用新的盖掉；命令放不进去
+        box.touch(report(9))
+        assertFalse(box.command(byteArrayOf(3)))
+        assertTrue(box.take(got) === a)
+        assertTrue(box.take(got) === com.camry.play.carplay.Outbox.TOUCH); assertEquals(7, got[0].toInt())
+        assertTrue(box.take(got) === b)
+        assertTrue(box.take(got) === com.camry.play.carplay.Outbox.TOUCH); assertEquals(9, got[0].toInt())
+        // 满了而最新那一格是命令：这一份触摸丢掉，命令都还在
+        for (i in 0 until 4) assertTrue(box.command(byteArrayOf(i.toByte())))
+        box.touch(report(5))
+        for (i in 0 until 4) assertEquals(i, box.take(got)!![0].toInt())
+        // 空了以后等着；关掉就返回 null
+        val waiter = Thread { assertNull(box.take(ByteArray(12))) }
+        waiter.start()
+        box.close()
+        waiter.join(5000)
+        assertFalse(waiter.isAlive)
+        assertTrue(box.command(a)); assertNull(box.take(got))
+    }
+
+    @Test
+    fun parameterSetsFromDecoderRecord() {
+        fun sets(s: String) = hex(s).let { com.camry.play.carplay.parameterSets(it, 0, it.size) }
+        assertEquals("000000016764001f" + "0000000168ee", sets("01 64 00 1F FF E1 00 04 67 64 00 1F 01 00 02 68 EE")!!.hex())
+        // 两个 SPS、两个 PPS
+        assertEquals("0000000167" + "000000016701" + "0000000168" + "000000016802", sets("01 64 00 1F FF E2 00 01 67 00 02 67 01 02 00 01 68 00 02 68 02")!!.hex())
+        for (bad in arrayOf("", "00 64 00 1F FF E1 00 04 67 64 00 1F 01 00 02 68 EE", "01 64 00 1F FF E1 00 09 67 64", "01 64 00 1F FF E1 00 01 67", "01 64 00 1F FF E0 01 00 01 68", "01 64 00 1F FF E1 00 01 67 01 00 05 68")) {
+            assertNull(bad, sets(bad))
+        }
+    }
+
+    @Test
+    fun nudgeAsksThePhoneToConnect() {
+        native()
+        val air = AirPlay(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 300, 60, null, "Toyota"), identity(), Store(), Car(), { ByteArray(it) }, Car())
+        for (status in arrayOf("HTTP/1.1 200 OK", "HTTP/1.1 204 No Content", "HTTP/1.1 503 Busy", "")) {
+            val phone = java.net.ServerSocket(0, 1, local)
+            val seen = LinkedBlockingQueue<String>()
+            val t = Thread {
+                phone.accept().use { c ->
+                    val buf = ByteArray(1024); var n = 0
+                    while (!String(buf, 0, n).endsWith("\r\n\r\n")) n += c.getInputStream().read(buf, n, buf.size - n)
+                    seen.add(String(buf, 0, n))
+                    if (status.isNotEmpty()) c.getOutputStream().write((status + "\r\n\r\n").toByteArray())
+                }
+            }
+            t.start()
+            assertEquals(status, status.startsWith("HTTP/1.1 2"), air.nudge(local, phone.localPort))
+            assertEquals(
+                "GET /ctrl-int/1/connect HTTP/1.1\r\nHost: 127.0.0.1:${phone.localPort}\r\nUser-Agent: AirPlay/950.7.1\r\n" +
+                    "AirPlay-Receiver-Device-ID: ${identity().deviceId.replace(":", "")}\r\nConnection: close\r\n\r\n",
+                seen.poll(5, TimeUnit.SECONDS),
+            )
+            t.join(5000); phone.close()
+        }
+        // 手机那头没有人在听
+        val dead = java.net.ServerSocket(0, 1, local); val port = dead.localPort; dead.close()
+        assertFalse(air.nudge(local, port, 500))
+    }
+
     // ---------------------------------------------------------------- 整个会话
 
     private class Car : AirPlay.Host, Iap2Session.Auth {
@@ -138,9 +208,10 @@ class AirPlayTest {
         override fun onRecord() { events.add("record") }
         override fun onCommand(type: String, params: Map<*, *>?) { events.add("command $type $params") }
         override fun onTunnel(buf: ByteArray, off: Int, len: Int) { events.add("tunnel " + buf.copyOfRange(off, off + len).joinToString("") { "%02x".format(it) }) }
-        override fun onVideoConfig(buf: ByteArray, off: Int, len: Int) { events.add("config " + buf.copyOfRange(off, off + len).joinToString("") { "%02x".format(it) }) }
-        override fun onVideoFrame(buf: ByteArray, off: Int, len: Int, time: Long) {
-            events.add("frame " + buf.copyOfRange(off, off + len).joinToString("") { "%02x".format(it) } + " @" + java.lang.Long.toHexString(time))
+        override fun onTunnelOpen() { events.add("tunnel open") }
+        override fun onVideoConfig(sets: ByteArray) { events.add("config " + sets.joinToString("") { "%02x".format(it) }) }
+        override fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean) {
+            events.add("frame " + buf.copyOfRange(off, off + len).joinToString("") { "%02x".format(it) } + if (key) " key" else "")
         }
         override fun onSessionEnd(reason: String) { events.add("end $reason") }
         fun next(): String = events.poll(5, TimeUnit.SECONDS) ?: "（5 秒内什么都没有）"
@@ -318,6 +389,13 @@ class AirPlayTest {
             assertEquals("000000000000" + "01016400bc02", touch.bytes.hex())
             assertTrue(touch.set(11, true, 5, 6))                         // 空出来的位置可以给新的手指
             assertEquals("000105000600", touch.bytes.copyOf(6).hex())
+            // 三指手势开始：按着的手指全部抬起，带着最后的坐标；再调一次就没有可抬的了
+            assertTrue(touch.releaseAll())
+            assertEquals("000005000600" + "01006400bc02", touch.bytes.hex())
+            assertFalse(touch.releaseAll())
+            touch.sent()
+            assertEquals("000000000000" + "010000000000", touch.bytes.hex())
+            assertTrue(touch.set(11, true, 5, 6))
             // 序号变成两位数以后消息照样对
             for (i in 0 until 8) { air.touch(touch.bytes); command() }
             air.touch(touch.bytes)
@@ -382,17 +460,18 @@ class AirPlayTest {
             }
             val avcc = hex("01 64 00 1F FF E1 00 04 67 64 00 1F 01 00 02 68 EE")
             screen.getOutputStream().write(message(1, hex("00 00 00 19 61 76 63 43") .copyOf(4) + "avcC".toByteArray() + avcc))
-            assertEquals("config " + avcc.hex(), car.next())
+            assertEquals("config 000000016764001f" + "0000000168ee", car.next())
             // 一帧里两个 NAL：长度前缀原地换成起始码
             screen.getOutputStream().write(message(0, hex("00 00 00 02 65 88  00 00 00 03 41 9A 01"), 0))
-            assertEquals("frame 000000016588" + "00000001419a01 @8877665544332211", car.next())
+            assertEquals("frame 000000016588" + "00000001419a01 key", car.next())
             // 心跳不算帧：下一帧的计数接着是 1
             screen.getOutputStream().write(message(2, ByteArray(0)))
             screen.getOutputStream().write(message(0, hex("00 00 00 01 09"), 1))
-            assertEquals("frame 0000000109 @8877665544332211", car.next())
+            assertEquals("frame 0000000109", car.next())
 
             // iAP2 隧道：加密帧里一个个带 32 字节头的包，只有 comm 的内容是 iAP2 字节；包可以跨帧
             val tunnel = Socket(local, ((streams[1] as Map<*, *>)["dataPort"] as Long).toInt())
+            assertEquals("tunnel open", car.next())
             val tf = Frames(shared, "DataStream-Salt12345", "DataStream-Input-Encryption-Key", "DataStream-Output-Encryption-Key")
             fun pack(command: String, body: ByteArray): ByteArray {
                 val b = ByteArray(32 + body.size)

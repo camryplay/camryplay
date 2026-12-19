@@ -51,7 +51,7 @@ class MainActivity : Activity() {
     private var statusDot: View? = null
     private val items = arrayOfNulls<LinearLayout>(PAGES.size)
 
-    private var projection: Projection? = null
+    private lateinit var projection: Projection
     private var overlay: View? = null
     private var overlayMaker: ((MainActivity) -> View)? = null
 
@@ -80,8 +80,13 @@ class MainActivity : Activity() {
         super.onCreate(saved)
         root = FrameLayout(this)
         setContentView(root)
+        // 投屏画面一直垫在最下面，应用界面盖在它上面
+        projection = Projection(this) { openOverlay(::quickSheet) }
+        root.addView(projection, FrameLayout.LayoutParams(MATCH, MATCH))
         pickTheme()
         build()
+        Cast.onShow = Runnable { showProjection() }
+        Cast.onLeave = Runnable { hideProjection() }
         Session.listen(onSession)
         Prefs.listen(onPref)
         Car.onNight = onNight
@@ -97,6 +102,8 @@ class MainActivity : Activity() {
         Session.unlisten(onSession)
         Prefs.unlisten(onPref)
         Car.onNight = null
+        Cast.onShow = null
+        Cast.onLeave = null
         super.onDestroy()
     }
 
@@ -108,7 +115,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             overlay != null -> closeOverlay()
-            projection == null && Session.state == Session.CONNECTED -> showProjection()
+            !projection.active && Session.state == Session.CONNECTED -> showProjection()
             else -> moveTaskToBack(true)
         }
     }
@@ -121,6 +128,7 @@ class MainActivity : Activity() {
             2 -> true
             else -> Car.night
         }
+        Cast.night(night)
         val p = if (night) Theme.night else Theme.day
         if (p === Theme.c) return false
         Theme.c = p
@@ -191,8 +199,9 @@ class MainActivity : Activity() {
         s.setBackgroundColor(c.bg)
         s.add(side, 276, MATCH)
         s.add(main, 0, MATCH, 1f)
+        s.visibility = if (projection.active) View.GONE else View.VISIBLE
         shell = s
-        root.addView(s, 0, FrameLayout.LayoutParams(MATCH, MATCH))
+        root.addView(s, 1, FrameLayout.LayoutParams(MATCH, MATCH))
         sessionChanged()
         show(page)
     }
@@ -239,7 +248,7 @@ class MainActivity : Activity() {
         }
         statusDot?.background = box(if (on) c.ok else if (Session.state == Session.CONNECTING) c.ac else c.off, dp(6).toFloat())
         // 断开了就离开投屏画面，回到应用。
-        if (!on && projection != null) hideProjection()
+        if (!on && projection.active) hideProjection()
     }
 
     // ---------------------------------------------------------------- 投屏画面和面板
@@ -247,19 +256,17 @@ class MainActivity : Activity() {
     fun showProjection() {
         if (Session.state != Session.CONNECTED) return
         closeOverlay()
-        if (projection == null) {
-            projection = Projection(this) { openOverlay(::quickSheet) }
-            root.addView(projection, 1, FrameLayout.LayoutParams(MATCH, MATCH))
-        }
+        projection.active = true
+        shell?.visibility = View.GONE
     }
 
     fun hideProjection() {
-        projection?.let { root.removeView(it) }
-        projection = null
+        projection.active = false
+        shell?.visibility = View.VISIBLE
         closeOverlay()
     }
 
-    val projecting: Boolean get() = projection != null
+    val projecting: Boolean get() = projection.active
 
     /** 在最上面盖一层面板。主题切换时会按 [make] 重新搭一遍。 */
     fun openOverlay(make: (MainActivity) -> View) {

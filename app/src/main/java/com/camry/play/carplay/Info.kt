@@ -158,6 +158,17 @@ class TouchReport {
         return true
     }
 
+    /** 把按着的手指全部抬起（带着最后的坐标）。有手指被抬起返回 true。三指手势开始时用。 */
+    fun releaseAll(): Boolean {
+        var any = false
+        for (slot in 0..1) if (owner[slot] >= 0) {
+            owner[slot] = -1
+            bytes[slot * 6 + 1] = 0
+            any = true
+        }
+        return any
+    }
+
     /** 发出去以后调：把已经抬起的手指的位置清空。 */
     fun sent() {
         for (slot in 0..1) if (owner[slot] < 0) {

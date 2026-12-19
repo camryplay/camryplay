@@ -11,5 +11,6 @@ class App : Application() {
         Logs.verbose = Prefs.on(Prefs.DEBUG)
         Logs.start(File(filesDir, "logs"))
         Logs.core("CamryPlay ${BuildConfig.VERSION_NAME} 启动")
+        Cast.start(this)
     }
 }

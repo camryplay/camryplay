@@ -80,6 +80,11 @@ object Session {
         changed()
     }
 
+    /** 第 [n] 段（从 0 数）到了：把它和它前面还没完成的段都记成完成。 */
+    fun reach(n: Int, now: Long) {
+        while (state == CONNECTING && stage <= n) stageDone(now)
+    }
+
     fun fail(error: String, hint: String, now: Long) {
         if (state != CONNECTING) return
         state = FAILED

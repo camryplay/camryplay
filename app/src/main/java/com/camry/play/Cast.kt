@@ -1,0 +1,312 @@
+package com.camry.play
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import com.camry.play.carplay.AirPlay
+import com.camry.play.carplay.Crypto
+import com.camry.play.carplay.Iap2Session
+import com.camry.play.carplay.Identity
+import com.camry.play.carplay.Info
+import com.camry.play.carplay.PairStore
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.security.SecureRandom
+import java.util.UUID
+
+/**
+ * 把投屏的各块接起来：设备身份和配对记录、监听、解码、隧道里的 iAP2、界面上的连接状态。
+ * app 启动时准备一次，之后监听一直开着；手机每连一次只做这次会话自己的事。
+ * 给界面用的几个方法（[touch]、[night]、[mediaKey]、[disconnect]）都不阻塞，主线程直接调。
+ */
+object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
+    const val PORT = 7000
+
+    /** 界面大小三档（小、中、大）报给手机的屏幕物理宽度，毫米。报得越小，手机把界面画得越大。 */
+    private val WIDTH_MM = intArrayOf(350, 300, 250)
+
+    private val main = Handler(Looper.getMainLooper())
+    private val rng = SecureRandom()
+    private lateinit var app: Context
+    private lateinit var pairs: SharedPreferences
+    private var icon: ByteArray? = null
+
+    @Volatile
+    private var air: AirPlay? = null
+
+    @Volatile
+    private var identity: Identity? = null
+
+    /** 车机自己的蓝牙地址。蓝牙接上以后由它填。 */
+    @Volatile
+    var bluetooth = "00:00:00:00:00:00"
+
+    /** 首帧已经显示出来，该切到投屏画面了。主线程上调。 */
+    var onShow: Runnable? = null
+
+    /** 用户在手机的 CarPlay 主屏上点了回车机的图标。主线程上调。 */
+    var onLeave: Runnable? = null
+
+    // 隧道里的 iAP2：会话期间有一个自己的线程，收到的字节和定时器都在它上面跑
+    private var iapThread: HandlerThread? = null
+
+    @Volatile
+    private var iap: Handler? = null
+    private var tunnel: Iap2Session? = null
+    private val tick = Runnable {
+        tunnel?.tick(SystemClock.uptimeMillis())
+        arm()
+    }
+
+    // 上一次发给仪表的曲目，只在主线程用
+    private var sentTitle = ""
+    private var sentArtist = ""
+
+    /** app 启动时在主线程调一次。 */
+    fun start(context: Context) {
+        app = context.applicationContext
+        pairs = app.getSharedPreferences("pairs", Context.MODE_PRIVATE)
+        Video.host = this
+        Prefs.listen { if (it === Prefs.UI_SIZE || it === Prefs.FPS) air?.config = info() }
+        Thread({ prepare() }, "cast-start").start()
+    }
+
+    private fun prepare() {
+        val problem = Crypto.load()
+        if (problem != null) {
+            Logs.warn("投屏起不来：$problem")
+            return
+        }
+        val id = try {
+            Identity.load(Prefs.text("identity") { Identity.create(random(32), UUID.randomUUID().toString())?.save() ?: error("") })
+        } catch (e: IllegalStateException) {
+            null
+        }
+        if (id == null) {
+            Logs.warn("投屏起不来：生成不了设备身份")
+            return
+        }
+        identity = id
+        icon = renderIcon()
+        val a = AirPlay(info(), id, this, Probes.chip, ::random, this)
+        try {
+            a.start(PORT)
+        } catch (e: IOException) {
+            Logs.warn("投屏端口 $PORT 开不了：${e.message}")
+            return
+        }
+        air = a
+        Logs.core("投屏已就绪，端口 $PORT，设备号 ${id.deviceId}")
+        Mdns.start(app, a, id, Link.CAR_NAME)
+    }
+
+    private fun random(n: Int): ByteArray = ByteArray(n).also { rng.nextBytes(it) }
+
+    private fun info() = Info.Config(
+        Link.CAR_NAME, "Camry", "Toyota", bluetooth, Video.WIDTH, Video.HEIGHT,
+        WIDTH_MM[Prefs[Prefs.UI_SIZE].coerceIn(0, 2)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota",
+    )
+
+    /** CarPlay 主屏上回车机的那个图标：把应用图标画成 192 像素的 PNG。 */
+    private fun renderIcon(): ByteArray? {
+        val d = app.getDrawable(R.drawable.ic_app) ?: return null
+        val bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, 192, 192)
+        d.draw(Canvas(bmp))
+        val out = ByteArrayOutputStream(8192)
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        return out.toByteArray()
+    }
+
+    private fun iapConfig(id: Identity, tunnel: Boolean): Iap2Session.Config {
+        val mac = ByteArray(6)
+        val parts = bluetooth.split(':')
+        if (parts.size == 6) for (i in 0 until 6) mac[i] = (parts[i].toIntOrNull(16) ?: 0).toByte()
+        return Iap2Session.Config(
+            Link.CAR_NAME, "Camry", "Toyota", Build.SERIAL ?: "", BuildConfig.VERSION_NAME, "819B", mac,
+            Hotspot.ssid(), Hotspot.passphrase(), Hotspot.channel(Prefs[Prefs.BAND] == 0), Hotspot.ADDRESS, PORT,
+            id.deviceId, id.publicHex, tunnel,
+        )
+    }
+
+    // ---------------------------------------------------------------- 给界面用
+
+    /** 触摸报告（12 字节）。 */
+    fun touch(report: ByteArray) {
+        air?.touch(report)
+    }
+
+    fun night(on: Boolean) {
+        air?.nightMode(on)
+    }
+
+    /** 方向盘按键：0 上一首、1 下一首、2 播放暂停。 */
+    fun mediaKey(key: Int) {
+        if (!Prefs.on(Prefs.WHEEL)) return
+        air?.mediaKey(if (key == 0) Info.KEY_PREVIOUS else if (key == 1) Info.KEY_NEXT else Info.KEY_PLAY_PAUSE)
+    }
+
+    fun disconnect() {
+        air?.disconnect("手动断开连接")
+    }
+
+    // ---------------------------------------------------------------- 配对记录
+
+    override fun key(phoneId: String): ByteArray? = pairs.getString(phoneId, null)?.let { Identity.unhex(it) }
+
+    override fun remember(phoneId: String, key: ByteArray) {
+        pairs.edit().putString(phoneId, Identity.hex(key)).apply()
+        Logs.core("记住了一台新手机的配对")
+    }
+
+    // ---------------------------------------------------------------- 投屏会话（各条连接自己的线程上调）
+
+    override fun log(msg: String) = Logs.core(msg)
+
+    override fun onSession(phone: String) {
+        Video.begin()
+        val t = HandlerThread("iap2")
+        t.start()
+        synchronized(this) {
+            iapThread = t
+            iap = Handler(t.looper)
+        }
+        main.post {
+            val now = SystemClock.uptimeMillis()
+            // 正常是蓝牙那一头先开始计时；没有的话从这里算起
+            if (Session.state != Session.CONNECTING) Session.begin("iPhone", now)
+            Session.reach(2, now)
+            Logs.core("手机 $phone 连上了投屏")
+            sentTitle = ""
+            sentArtist = ""
+        }
+    }
+
+    override fun onRecord() = Logs.v { "手机开始送画面" }
+
+    override fun onCommand(type: String, params: Map<*, *>?) {
+        when (type) {
+            "requestUI" -> main.post { onLeave?.run() }
+            "disableBluetooth" -> Logs.core("手机要求放开蓝牙，改用投屏隧道")
+            else -> Logs.v { "手机命令 $type" }
+        }
+    }
+
+    override fun onVideoConfig(sets: ByteArray) {
+        Logs.v { "解码参数 ${sets.size} 字节" }
+        Video.config(sets)
+    }
+
+    override fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean) = Video.frame(buf, off, len, key)
+
+    override fun onSessionEnd(reason: String) {
+        val t: HandlerThread?
+        val h: Handler?
+        synchronized(this) {
+            t = iapThread
+            h = iap
+            iapThread = null
+            iap = null
+        }
+        h?.post {
+            tunnel?.close()
+            tunnel = null
+        }
+        t?.quitSafely()
+        main.post {
+            Logs.core("投屏结束：$reason")
+            if (Session.state == Session.CONNECTING) {
+                Session.fail("投屏连接断了", reason, SystemClock.uptimeMillis())
+            } else {
+                Session.end()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 隧道里的 iAP2
+
+    override fun onTunnelOpen() {
+        val id = identity ?: return
+        iap?.post {
+            val s = Iap2Session(iapConfig(id, true), Probes.chip, this)
+            tunnel = s
+            s.start(SystemClock.uptimeMillis())
+            arm()
+        }
+    }
+
+    override fun onTunnel(buf: ByteArray, off: Int, len: Int) {
+        val copy = buf.copyOfRange(off, off + len)
+        iap?.post {
+            tunnel?.onBytes(copy, 0, copy.size, SystemClock.uptimeMillis())
+            arm()
+        }
+    }
+
+    /** 按 iAP2 链路说的下一个时间点安排定时器。只在 iAP2 的线程上调。 */
+    private fun arm() {
+        val h = iap ?: return
+        h.removeCallbacks(tick)
+        val at = tunnel?.nextDeadline() ?: return
+        if (at != Long.MAX_VALUE) h.postAtTime(tick, at)
+    }
+
+    override fun write(buf: ByteArray, len: Int) {
+        air?.tunnelWrite(buf, len)
+    }
+
+    override fun onStage(stage: Int) {
+        when (stage) {
+            Iap2Session.AUTHENTICATED -> Logs.core("隧道里的 iAP2 鉴权通过")
+            Iap2Session.STARTED -> Logs.v { "隧道里的 iAP2 已下发投屏入口" }
+            else -> Logs.v { "隧道里的 iAP2 链路建立" }
+        }
+    }
+
+    override fun onTrack(s: Iap2Session) {
+        val title = s.title
+        val artist = s.artist
+        val album = s.album
+        main.post {
+            Car.title = title
+            Car.artist = artist
+            Car.album = album
+            // 播放进度每秒都会来一次，只有换了歌才发给仪表
+            if (title == sentTitle && artist == sentArtist) return@post
+            sentTitle = title
+            sentArtist = artist
+            if (title.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack(title, artist, album)
+        }
+    }
+
+    override fun onRoute(s: Iap2Session) {
+        // 动作类型到 HUD 图标的对应在车辆侧，还没有接上
+        Logs.v { "导航：${if (s.routeActive) "动作 ${s.maneuver}，${s.distance} 米，${s.road}" else "结束"}" }
+    }
+
+    override fun onClosed(reason: String) = Logs.warn("隧道里的 iAP2 断了：$reason")
+
+    // ---------------------------------------------------------------- 解码
+
+    override fun needKeyFrame() {
+        air?.forceKeyFrame()
+    }
+
+    override fun onFirstFrame(shown: Boolean) {
+        main.post {
+            val now = SystemClock.uptimeMillis()
+            if (Session.state == Session.CONNECTING) {
+                Session.reach(Session.STAGES - 1, now)
+                Logs.ok("连接完成，从发现手机到出画面 ${(now - Session.startedAt) / 10 / 100f} 秒")
+            }
+            if (shown) onShow?.run()
+        }
+    }
+}

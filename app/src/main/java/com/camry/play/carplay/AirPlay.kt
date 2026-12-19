@@ -20,7 +20,8 @@ import javax.crypto.spec.SecretKeySpec
  * 音频流现在一律不接（设备信息里也没有报音频）。
  */
 class AirPlay(
-    private val cfg: Info.Config,
+    /** 设备信息。可以随时换，下一次手机来问时生效。 */
+    @Volatile var config: Info.Config,
     private val id: Identity,
     private val store: PairStore,
     private val auth: Iap2Session.Auth,
@@ -39,14 +40,17 @@ class AirPlay(
         /** 手机发来的命令：duckAudio、unduckAudio、requestUI、disableBluetooth、modesChanged…… */
         fun onCommand(type: String, params: Map<*, *>?)
 
+        /** 手机连上了 iAP2 隧道：该由我们这边发起 iAP2 的同步了。 */
+        fun onTunnelOpen()
+
         /** 隧道里手机发来的 iAP2 字节。buf 只在这次调用里有效。 */
         fun onTunnel(buf: ByteArray, off: Int, len: Int)
 
-        /** 画面流的解码参数（avcC 记录）。 */
-        fun onVideoConfig(buf: ByteArray, off: Int, len: Int)
+        /** 画面流的解码参数：SPS、PPS，已经是起始码格式，可以直接喂给解码器。 */
+        fun onVideoConfig(sets: ByteArray)
 
-        /** 一帧画面，已经是起始码格式。buf 只在这次调用里有效。time 是手机给的 NTP 时间。 */
-        fun onVideoFrame(buf: ByteArray, off: Int, len: Int, time: Long)
+        /** 一帧画面，已经是起始码格式。buf 只在这次调用里有效。[key] 是这一帧里有没有关键帧。 */
+        fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean)
 
         /** 会话结束。监听还开着，手机可以再连。 */
         fun onSessionEnd(reason: String)
@@ -120,6 +124,45 @@ class AirPlay(
     }
 
     // ---------------------------------------------------------------- 发给手机
+    // 这几个都只是把东西放进队列，由会话自己的线程去加密、发送：主线程可以直接调。
+
+    /** 结束当前的会话。监听还开着。 */
+    fun disconnect(reason: String) {
+        session?.end(reason)
+    }
+
+    /**
+     * 叫手机来连我们：往手机的控制端口发一个请求。手机答 2xx 返回 true。
+     * 会阻塞（连接、读应答各最多 [timeout] 毫秒），不要在主线程调。
+     */
+    fun nudge(address: InetAddress, port: Int, timeout: Int = 2000): Boolean {
+        val s = Socket()
+        try {
+            s.connect(java.net.InetSocketAddress(address, port), timeout)
+            s.soTimeout = timeout
+            val host = address.hostAddress ?: return false
+            val text = "GET /ctrl-int/1/connect HTTP/1.1\r\nHost: " + (if (host.indexOf(':') >= 0) "[" + host.substringBefore('%') + "]" else host) + ":" + port +
+                "\r\nUser-Agent: AirPlay/" + Info.SOURCE_VERSION + "\r\nAirPlay-Receiver-Device-ID: " + id.deviceId.replace(":", "") +
+                "\r\nConnection: close\r\n\r\n"
+            s.getOutputStream().write(text.toByteArray(Charsets.US_ASCII))
+            val line = ByteArray(64)
+            var n = 0
+            val input = s.getInputStream()
+            while (n < line.size) {
+                val b = input.read()
+                if (b < 0 || b == 10) break
+                line[n++] = b.toByte()
+            }
+            // "HTTP/1.1 200 OK"：状态码的第一位是 2
+            val status = String(line, 0, n, Charsets.US_ASCII)
+            val at = status.indexOf(' ')
+            return at > 0 && at + 1 < status.length && status[at + 1] == '2'
+        } catch (e: IOException) {
+            return false
+        } finally {
+            quiet { s.close() }
+        }
+    }
 
     fun nightMode(on: Boolean) {
         night = on
@@ -135,7 +178,7 @@ class AirPlay(
     fun mediaKey(key: Int) {
         val s = session ?: return
         s.hid(Info.MEDIA, byteArrayOf(key.toByte()))
-        s.hid(Info.MEDIA, byteArrayOf(0))
+        s.hid(Info.MEDIA, byteArrayOf(Info.KEY_NONE.toByte()))
     }
 
     /** 让手机重发一个关键帧（解码卡住时）。 */
@@ -166,7 +209,10 @@ class AirPlay(
 
         @Volatile
         private var eventFrames: Frames? = null
-        private var eventOut: OutputStream? = null
+
+        /** 事件通道连上以后才收东西；所有发给手机的命令都从这里排队出去。 */
+        @Volatile
+        private var outbox: Outbox? = null
         private var cseq = 0
 
         // 触摸命令整条预先拼好，每次只改 CSeq 和 12 字节报告
@@ -203,6 +249,7 @@ class AirPlay(
                 for (c in closers) quiet { c.close() }
                 closers.clear()
             }
+            outbox?.close()
             frames?.closeWrite()
             eventFrames?.closeWrite()
             if (shared != null) host.onSessionEnd(reason)
@@ -296,7 +343,7 @@ class AirPlay(
                         host.onSession(peer.hostAddress ?: "")
                     }
                 }
-                path.endsWith("/info") -> ok(PLIST, Info.build(cfg, id))
+                path.endsWith("/info") -> ok(PLIST, Info.build(config, id))
                 // 下面这些都要用握手换出来的密钥
                 shared == null && (method == "SETUP" || path.endsWith("/auth-setup")) -> throw IOException("手机没过握手就发了 $method")
                 path.endsWith("/auth-setup") -> {
@@ -400,9 +447,15 @@ class AirPlay(
             c.tcpNoDelay = true
             // 这条通道上密钥的名字是从车机这头看的
             val f = Frames(shared!!, "Events-Salt", "Events-Read-Encryption-Key", "Events-Write-Encryption-Key")
-            eventOut = c.getOutputStream()
+            val o = c.getOutputStream()
+            val box = Outbox()
             eventFrames = f
-            if (ended) f.closeWrite()
+            outbox = box
+            if (ended) {
+                f.closeWrite()
+                box.close()
+            }
+            thread("airplay-send") { sendLoop(box, f, o) }
             command("setNightMode", mapOf("nightMode" to night))
             try {
                 val input = c.getInputStream()
@@ -421,7 +474,7 @@ class AirPlay(
                         text.delete(0, end + 4 + length)
                         if (!head.startsWith("RTSP/")) {
                             val reply = "RTSP/1.0 200 OK\r\nCSeq: ${header(head, "cseq") ?: "0"}\r\nContent-Length: 0\r\n\r\n".toByteArray(Charsets.US_ASCII)
-                            f.write(eventOut!!, reply, 0, reply.size)
+                            f.write(o, reply, 0, reply.size)
                         }
                     }
                 }
@@ -439,35 +492,36 @@ class AirPlay(
 
         fun hid(uid: String, report: ByteArray) = post(Plist.encode(linkedMapOf("type" to "hidSendReport", "uuid" to uid, "hidReport" to report)))
 
-        @Synchronized
         private fun post(body: ByteArray) {
-            val f = eventFrames ?: return
-            val o = eventOut ?: return
-            val head = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ${body.size}\r\nCSeq: ${++cseq}\r\n\r\n".toByteArray(Charsets.US_ASCII)
-            try {
-                f.write(o, head + body, 0, head.size + body.size)
-            } catch (e: IOException) {
-                end("事件通道断了")
-            }
+            val box = outbox ?: return
+            // 队列满了说明手机很久没有收事件通道上的东西：这个会话已经没法用了
+            if (!box.command(body)) end("事件通道堵住了")
         }
 
-        /** 触摸走的是同一条命令，但整条消息是预先拼好的：填上长度、序号和报告就发，不经过 plist 编码。 */
-        @Synchronized
         fun touch(report: ByteArray) {
-            val f = eventFrames ?: return
-            val o = eventOut ?: return
-            var n = touchHead.size
-            System.arraycopy(touchHead, 0, touchMsg, 0, n)
-            n = digits(touchMsg, n, touchBody.size)
-            n = ascii(touchMsg, n, "\r\nCSeq: ")
-            n = digits(touchMsg, n, ++cseq)
-            n = ascii(touchMsg, n, "\r\n\r\n")
-            System.arraycopy(touchBody, 0, touchMsg, n, touchBody.size)
-            System.arraycopy(report, 0, touchMsg, n + touchAt, 12)
-            try {
-                f.write(o, touchMsg, 0, n + touchBody.size)
-            } catch (e: IOException) {
-                end("事件通道断了")
+            outbox?.touch(report)
+        }
+
+        /** 发送线程：队列里有东西就取出来发。 */
+        private fun sendLoop(box: Outbox, f: Frames, o: OutputStream) {
+            val report = ByteArray(12)
+            while (true) {
+                val x = box.take(report) ?: return
+                if (x === Outbox.TOUCH) {
+                    // 触摸的整条消息是预先拼好的：填上长度、序号和报告就发，不经过 plist 编码，不分配内存
+                    var n = touchHead.size
+                    System.arraycopy(touchHead, 0, touchMsg, 0, n)
+                    n = digits(touchMsg, n, touchBody.size)
+                    n = ascii(touchMsg, n, "\r\nCSeq: ")
+                    n = digits(touchMsg, n, ++cseq)
+                    n = ascii(touchMsg, n, "\r\n\r\n")
+                    System.arraycopy(touchBody, 0, touchMsg, n, touchBody.size)
+                    System.arraycopy(report, 0, touchMsg, n + touchAt, 12)
+                    f.write(o, touchMsg, 0, n + touchBody.size)
+                } else {
+                    val head = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ${x.size}\r\nCSeq: ${++cseq}\r\n\r\n".toByteArray(Charsets.US_ASCII)
+                    f.write(o, head + x, 0, head.size + x.size)
+                }
             }
         }
 
@@ -573,14 +627,14 @@ class AirPlay(
                             Frames.counter(nonce, count++)
                             val n = Crypto.open(ctx, nonce, head, 0, 128, body, 0, size)
                             if (n < 0) throw IOException("画面解密校验不过")
-                            if (!startCodes(body, n)) throw IOException("画面数据不成形")
-                            var time = 0L
-                            for (i in 15 downTo 8) time = time shl 8 or (head[i].toLong() and 0xff)
-                            host.onVideoFrame(body, 0, n, time)
+                            val kind = startCodes(body, n)
+                            if (kind < 0) throw IOException("画面数据不成形")
+                            host.onVideoFrame(body, 0, n, kind > 0)
                         }
                         1 -> {
                             val at = indexOf(body, AVCC, size)
-                            if (at >= 0) host.onVideoConfig(body, at + 4, size - at - 4) else host.onVideoConfig(body, 0, size)
+                            val sets = (if (at >= 0) parameterSets(body, at + 4, size) else parameterSets(body, 0, size)) ?: throw IOException("解码参数不成形")
+                            host.onVideoConfig(sets)
                         }
                     }
                 }
@@ -594,26 +648,29 @@ class AirPlay(
 
         private val AVCC = "avcC".toByteArray(Charsets.US_ASCII)
 
-        /** 把每个 NAL 前面的 4 字节长度改成 00 00 00 01。长度对不上返回 false。 */
-        private fun startCodes(b: ByteArray, n: Int): Boolean {
+        /** 把每个 NAL 前面的 4 字节长度改成 00 00 00 01。返回 1 是里面有关键帧，0 是没有，-1 是长度对不上。 */
+        private fun startCodes(b: ByteArray, n: Int): Int {
             var p = 0
+            var key = 0
             while (p < n) {
-                if (n - p < 4) return false
+                if (n - p < 4) return -1
                 val len = (b[p].toInt() and 0xff shl 24) or (b[p + 1].toInt() and 0xff shl 16) or (b[p + 2].toInt() and 0xff shl 8) or (b[p + 3].toInt() and 0xff)
-                if (len < 0 || len > n - p - 4) return false
+                if (len < 0 || len > n - p - 4) return -1
                 b[p] = 0
                 b[p + 1] = 0
                 b[p + 2] = 0
                 b[p + 3] = 1
+                if (len > 0 && b[p + 4].toInt() and 0x1f == 5) key = 1
                 p += 4 + len
             }
-            return true
+            return key
         }
 
         /** iAP2 隧道（手机 → 车机这个方向）：加密帧里是一个个带 32 字节头的包，命令是 comm 的才是 iAP2 数据。 */
         private fun serveTunnel(listener: ServerSocket, salt: String) {
             val c = acceptPeer(listener)
             val f = Frames(shared!!, salt, "DataStream-Output-Encryption-Key", null)
+            host.onTunnelOpen()
             try {
                 val input = c.getInputStream()
                 var buf = ByteArray(4096)
@@ -676,5 +733,102 @@ class AirPlay(
             i++
         }
         return -1
+    }
+}
+
+/**
+ * 把 avcC 记录（b[off, end)）里的 SPS、PPS 取出来，每个前面加上起始码。记录不成形返回 null。
+ * 记录的样子：5 字节头，1 字节 SPS 个数（低 5 位），每个 SPS 是 2 字节长度加内容，然后 1 字节 PPS 个数，同样的格式。
+ */
+internal fun parameterSets(b: ByteArray, off: Int, end: Int): ByteArray? {
+    if (end - off < 7 || b[off].toInt() != 1) return null
+    val out = java.io.ByteArrayOutputStream(64)
+    var p = off + 5
+    for (round in 0..1) {
+        if (p >= end) return null
+        var n = b[p++].toInt() and (if (round == 0) 0x1f else 0xff)
+        if (n == 0) return null
+        while (n-- > 0) {
+            if (end - p < 2) return null
+            val len = (b[p].toInt() and 0xff shl 8) or (b[p + 1].toInt() and 0xff)
+            p += 2
+            if (len == 0 || len > end - p) return null
+            out.write(0); out.write(0); out.write(0); out.write(1)
+            out.write(b, p, len)
+            p += len
+        }
+    }
+    return out.toByteArray()
+}
+
+/**
+ * 发往事件通道的队列。命令和触摸报告按先后排在一起，由会话的发送线程取出来发。
+ * 放进去不会阻塞。触摸报告直接抄进预留的格子里，不分配内存。
+ */
+internal class Outbox(private val size: Int = 64) {
+    private val bodies = arrayOfNulls<ByteArray>(size)       // 这一格是命令时放它的内容；是触摸时是 null
+    private val reports = ByteArray(size * 12)
+    private var head = 0
+    private var count = 0
+    private var closed = false
+
+    companion object {
+        /** [take] 用它表示「取到的是一份触摸报告」。 */
+        val TOUCH = ByteArray(0)
+    }
+
+    /** 放一条命令。队列满了返回 false。 */
+    @Synchronized
+    fun command(body: ByteArray): Boolean {
+        if (closed) return true
+        if (count == size) return false
+        bodies[(head + count++) % size] = body
+        (this as Object).notify()
+        return true
+    }
+
+    /** 放一份 12 字节的触摸报告。队列满了：最新那一格也是触摸就用新的盖掉它，否则丢掉这一份。 */
+    @Synchronized
+    fun touch(report: ByteArray) {
+        if (closed) return
+        val at: Int
+        if (count == size) {
+            at = (head + count - 1) % size
+            if (bodies[at] != null) return
+        } else {
+            at = (head + count++) % size
+            (this as Object).notify()
+        }
+        System.arraycopy(report, 0, reports, at * 12, 12)
+    }
+
+    /**
+     * 等到有东西再返回。是命令就返回它的内容；是触摸就把报告抄进 [report] 并返回 [TOUCH]；
+     * 队列关了返回 null。
+     */
+    @Synchronized
+    fun take(report: ByteArray): ByteArray? {
+        while (count == 0 && !closed) {
+            try {
+                (this as Object).wait()
+            } catch (e: InterruptedException) {
+                return null
+            }
+        }
+        if (closed) return null
+        val at = head
+        head = (head + 1) % size
+        count--
+        val body = bodies[at]
+        bodies[at] = null
+        if (body != null) return body
+        System.arraycopy(reports, at * 12, report, 0, 12)
+        return TOUCH
+    }
+
+    @Synchronized
+    fun close() {
+        closed = true
+        (this as Object).notifyAll()
     }
 }

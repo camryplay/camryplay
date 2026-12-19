@@ -8,8 +8,11 @@ import android.graphics.Typeface
 import android.os.Environment
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
+import com.camry.play.Cast
 import com.camry.play.Link
 import com.camry.play.Logs
 import com.camry.play.MainActivity
@@ -18,6 +21,8 @@ import com.camry.play.Prefs
 import com.camry.play.R
 import com.camry.play.Session
 import com.camry.play.ThreeFinger
+import com.camry.play.Video
+import com.camry.play.carplay.TouchReport
 import java.io.File
 import java.io.FileOutputStream
 
@@ -193,23 +198,67 @@ private fun saveToUsb(ctx: Context): String {
 // ---------------------------------------------------------------- 投屏中
 
 /**
- * 投屏画面这一层。视频的 Surface 以后放在这里面。
+ * 投屏画面这一层：视频的 Surface 在这里面，触摸从这里回传给手机。
+ * 这一层一直垫在应用界面下面，Surface 也就一直在，解码器可以提前建好；[active] 是它现在是不是露在最上面。
  * 三指下滑时调 [onQuick] 打开快捷面板。
  */
-class Projection(ctx: Context, private val onQuick: () -> Unit) : FrameLayout(ctx) {
+class Projection(ctx: Context, private val onQuick: () -> Unit) : FrameLayout(ctx), SurfaceHolder.Callback {
     private val gesture = ThreeFinger(80 * ctx.resources.displayMetrics.density)
+    private val report = TouchReport()
+
+    /** 三指手势开始以后，到所有手指都离开之前，触摸不再发给手机。 */
+    private var blocked = false
+
+    /** 投屏画面是不是露在最上面。不是的时候不收触摸。 */
+    var active = false
 
     init {
         setBackgroundColor(Color.BLACK)
-        isClickable = true
+        val v = SurfaceView(ctx)
+        // 画面固定按视频的尺寸出，窗口被系统栏挤小时由系统缩放
+        v.holder.setFixedSize(Video.WIDTH, Video.HEIGHT)
+        v.holder.addCallback(this)
+        addView(v, LayoutParams(MATCH, MATCH))
     }
 
+    override fun surfaceCreated(holder: SurfaceHolder) = Video.surface(holder.surface)
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+    override fun surfaceDestroyed(holder: SurfaceHolder) = Video.surface(null)
+
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
-        var y = 0f
+        if (!active) return false
+        val action = e.actionMasked
         val n = e.pointerCount
+        var y = 0f
         for (i in 0 until n) y += e.getY(i)
-        if (gesture.onTouch(e.actionMasked, n, y / n)) onQuick()
+        if (gesture.onTouch(action, n, y / n)) onQuick()
+        if (!blocked && gesture.holding) {
+            // 第三根手指按下：先把已经按着的手指抬起来，免得手机当成拖动
+            blocked = true
+            if (report.releaseAll()) send()
+        }
+        if (blocked) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) blocked = false
+            return true
+        }
+        val w = width
+        val h = height
+        if (w == 0 || h == 0) return true
+        val lifted = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
+        var changed = false
+        for (i in 0 until n) {
+            val down = action != MotionEvent.ACTION_CANCEL && i != lifted
+            val px = (e.getX(i) * Video.WIDTH / w).toInt().coerceIn(0, Video.WIDTH - 1)
+            val py = (e.getY(i) * Video.HEIGHT / h).toInt().coerceIn(0, Video.HEIGHT - 1)
+            if (report.set(e.getPointerId(i), down, px, py)) changed = true
+        }
+        if (changed) send()
         return true
+    }
+
+    private fun send() {
+        Cast.touch(report.bytes)
+        report.sent()
     }
 }
 

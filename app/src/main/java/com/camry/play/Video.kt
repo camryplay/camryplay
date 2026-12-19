@@ -1,0 +1,181 @@
+package com.camry.play
+
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.os.SystemClock
+import android.view.Surface
+
+/**
+ * H.264 硬解上屏。画面流的线程把帧塞进解码器，另一个线程把解出来的帧放到 Surface 上；
+ * 两边每帧都不分配内存。
+ * 有 Surface 就把解码器建好等着（解码参数随码流来），没有 Surface 时帧直接丢掉；
+ * Surface 回来以后重建解码器，等手机的下一个关键帧。
+ */
+object Video {
+    const val WIDTH = 1280
+    const val HEIGHT = 720
+
+    interface Host {
+        /** 需要手机重发一个关键帧。 */
+        fun needKeyFrame()
+
+        /** 这次会话的第一帧。[shown] 是 false 表示帧到了但没有地方显示（界面在后台）。 */
+        fun onFirstFrame(shown: Boolean)
+
+        fun log(msg: String)
+    }
+
+    @Volatile
+    var host: Host? = null
+
+    private val lock = Any()
+    private var surface: Surface? = null
+
+    @Volatile
+    private var codec: MediaCodec? = null
+
+    /** SPS、PPS，起始码格式。每个新建的解码器都要先喂一次。 */
+    @Volatile
+    private var sets: ByteArray? = null
+
+    /** 已经喂过解码参数、并且从关键帧开始接上了的那个解码器。只在画面流的线程上用。 */
+    private var fed: MediaCodec? = null
+
+    @Volatile
+    private var first = false
+    private var askedAt = 0L
+
+    /** 一次会话开始。 */
+    fun begin() {
+        first = false
+        sets = null
+    }
+
+    /** 界面的 Surface 有了，或者没了（null）。在主线程调。 */
+    fun surface(s: Surface?) {
+        val old: MediaCodec?
+        synchronized(lock) {
+            surface = s
+            old = codec
+            codec = null
+        }
+        // Surface 要销毁了：解码器必须在这里停干净，不能再往上面画。只在界面进出后台时发生
+        if (old != null) release(old)
+        if (s != null) Thread({ run(s) }, "video").start()
+    }
+
+    private fun release(c: MediaCodec) {
+        try {
+            c.release()
+        } catch (e: RuntimeException) {
+        }
+    }
+
+    /** 建解码器，然后一直把解出来的帧放到屏幕上，直到解码器被释放。 */
+    private fun run(s: Surface) {
+        val c: MediaCodec
+        try {
+            c = MediaCodec.createDecoderByType("video/avc")
+            c.configure(MediaFormat.createVideoFormat("video/avc", WIDTH, HEIGHT), s, null, 0)
+            c.start()
+        } catch (e: Exception) {
+            host?.log("解码器建不起来：${e.message}")
+            return
+        }
+        synchronized(lock) {
+            if (surface !== s) {
+                release(c)
+                return
+            }
+            codec = c
+        }
+        // 会话已经在跑（界面从后台回来）：要一个关键帧才能接上
+        if (sets != null) host?.needKeyFrame()
+
+        val info = MediaCodec.BufferInfo()
+        var failure: String? = null
+        try {
+            while (true) {
+                val i = c.dequeueOutputBuffer(info, -1)
+                if (i < 0) continue
+                c.releaseOutputBuffer(i, true)
+                if (!first) {
+                    first = true
+                    host?.onFirstFrame(true)
+                }
+            }
+        } catch (e: IllegalStateException) {
+            // 解码器被释放了（正常），或者它自己出了错
+            failure = e.message
+        }
+        val broken: Boolean
+        synchronized(lock) {
+            broken = codec === c
+            if (broken) codec = null
+        }
+        if (broken) {
+            host?.log("解码器出错，重建：$failure")
+            release(c)
+            synchronized(lock) { if (surface === s) Thread({ run(s) }, "video").start() }
+        }
+    }
+
+    /** 解码参数到了。在画面流的线程上调。 */
+    fun config(sets: ByteArray) {
+        this.sets = sets
+        fed = null
+    }
+
+    /** 一帧（起始码格式）。在画面流的线程上调；buf 用完就可以复用。 */
+    fun frame(buf: ByteArray, off: Int, len: Int, key: Boolean) {
+        val c = codec
+        if (c == null) {
+            if (!first) {
+                first = true
+                host?.onFirstFrame(false)
+            }
+            return
+        }
+        if (c !== fed) {
+            // 新的解码器，或者上一帧没塞进去：从关键帧重新接上，前面先喂解码参数
+            if (!key) {
+                askKey()
+                return
+            }
+            val s = sets ?: return
+            if (!put(c, s, 0, s.size, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)) return
+            fed = c
+        }
+        if (!put(c, buf, off, len, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)) {
+            fed = null
+            askKey()
+        }
+    }
+
+    /** 塞不进去（解码器 20 毫秒内腾不出输入缓冲，或者已经被释放）返回 false。 */
+    private fun put(c: MediaCodec, buf: ByteArray, off: Int, len: Int, flags: Int): Boolean {
+        try {
+            val i = c.dequeueInputBuffer(20000)
+            if (i < 0) return false
+            val b = c.getInputBuffer(i)
+            if (b == null || b.capacity() < len) {
+                c.queueInputBuffer(i, 0, 0, 0, 0)
+                return false
+            }
+            b.clear()
+            b.put(buf, off, len)
+            c.queueInputBuffer(i, 0, len, System.nanoTime() / 1000, flags)
+            return true
+        } catch (e: IllegalStateException) {
+            return false
+        }
+    }
+
+    /** 关键帧半秒内只要一次。 */
+    private fun askKey() {
+        val now = SystemClock.uptimeMillis()
+        if (now - askedAt < 500) return
+        askedAt = now
+        host?.needKeyFrame()
+    }
+}

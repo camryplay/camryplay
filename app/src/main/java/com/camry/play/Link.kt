@@ -26,11 +26,13 @@ object Link {
 
     fun cancel() {
         Logs.core("取消连接")
+        Cast.disconnect()
         Session.end()
     }
 
     fun disconnect() {
         Logs.core("手动断开连接")
+        Cast.disconnect()
         Session.end()
     }
 
