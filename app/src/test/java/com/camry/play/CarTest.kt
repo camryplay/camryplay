@@ -1,0 +1,240 @@
+package com.camry.play
+
+import android.os.Binder
+import android.os.IBinder
+import android.os.Looper
+import android.os.Parcel
+import jp.pioneer.ceam.MeterService.MeterServiceController
+import jp.pioneer.ceam.handler.GpsChipsController
+import jp.pioneer.ceam.widget.MiscManager.MiscController
+import jp.pioneer.ceam.widget.SettingServer.SettingServerController
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * 车辆侧整条路：对着假的先锋类库（src/test/java/jp/pioneer）和一个假的适配层服务跑。
+ * 假的那一边是照车机上的接口写的，所以这里验证的是「我们发出去的东西和读回来的东西对不对」，
+ * 验证不了车机上的类库实际会不会收。
+ *
+ * 用一个别的测试都不用的系统版本，这样 [Car] 这个单例是这个测试独占的；整条路放在一个测试方法里，按顺序走。
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26])
+class CarTest {
+    private fun settle(what: String, until: () -> Boolean) {
+        val end = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < end) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (until()) return
+            Thread.sleep(2)
+        }
+        fail("等不到：$what")
+    }
+
+    /** 发一样东西，等结果回来。 */
+    private fun result(send: ((String?) -> Unit) -> Unit): String? {
+        var done = false
+        var r: String? = null
+        send { r = it; done = true }
+        settle("发送的结果") { done }
+        return r
+    }
+
+    private fun seen(): List<String> = synchronized(MeterServiceController.seen) { ArrayList(MeterServiceController.seen).also { MeterServiceController.seen.clear() } }
+
+    /** 假的适配层服务。[support] 是它说自己支持哪些功能。 */
+    private class Server(private val support: String) : Binder() {
+        var version: String? = null
+        @Volatile var keyHandler: IBinder? = null
+        @Volatile var speedListener: IBinder? = null
+        @Volatile var vehicleListener: IBinder? = null
+        var speed = 62.4f
+        var dayNight = 1
+
+        val input = object : Binder() {
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                data.enforceInterface("com.tencent.tai.pal.input.ICabinKeyInputApiAidl")
+                if (code == 1) keyHandler = data.readStrongBinder()
+                return true
+            }
+        }
+        val vehicle = object : Binder() {
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                data.enforceInterface("com.tencent.tai.pal.vehiclebasicinfo.IVehicleBasicInfoApiAidl")
+                when (code) {
+                    1 -> { vehicleListener = data.readStrongBinder(); reply!!.writeNoException() }
+                    6 -> { reply!!.writeNoException(); reply.writeFloat(speed) }
+                    7 -> { reply!!.writeNoException(); reply.writeInt(dayNight) }
+                    11 -> { speedListener = data.readStrongBinder(); reply!!.writeNoException() }
+                    else -> return false
+                }
+                return true
+            }
+        }
+
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            data.enforceInterface("com.tencent.tai.pal.IPALServiceAidl")
+            when (code) {
+                1 -> { version = data.readString(); reply!!.writeNoException(); reply.writeString("{\"mVersionName\":\"3.8.5.38\"}") }
+                2 -> { reply!!.writeNoException(); reply.writeString(support) }
+                3 -> {
+                    val name = data.readString()
+                    assertNull(data.readString())
+                    reply!!.writeNoException()
+                    reply.writeStrongBinder(if (name == "com.tencent.tai.pal.INPUT") input else if (name == "com.tencent.tai.pal.VEHICLE_BASIC_INFO") vehicle else null)
+                }
+                else -> return false
+            }
+            return true
+        }
+
+        /** 像车机那样发一个按键事件。 */
+        fun key(action: Int, key: Int, down: Long, long: Boolean = false) {
+            val d = Parcel.obtain()
+            d.writeInterfaceToken("com.tencent.tai.pal.input.ICabinKeyEventHandlerAidl")
+            d.writeInt(1); d.writeInt(1); d.writeInt(action); d.writeInt(key); d.writeLong(down); d.writeLong(down + 80)
+            keyHandler!!.transact(if (long) 3 else 2, d, null, IBinder.FLAG_ONEWAY)
+            d.recycle()
+        }
+
+        fun one(to: IBinder, token: String, code: Int, fill: (Parcel) -> Unit) {
+            val d = Parcel.obtain()
+            d.writeInterfaceToken(token)
+            fill(d)
+            to.transact(code, d, null, IBinder.FLAG_ONEWAY)
+            d.recycle()
+        }
+    }
+
+    @Test
+    fun meterNightSpeedAndKeys() {
+        val app = RuntimeEnvironment.getApplication()
+        // App 启动时已经调过 Car.start：等它把类库接完
+        assertNull(result { Car.clearTurn(it) })
+        seen()
+
+        // ---- 仪表
+        assertEquals("+已接上，地图是高德", Car.meterState)
+        assertNull(result { Car.sendTurn(1, 350, "人民路", 0, it) })
+        assertEquals(listOf("navi state=1 guide=2 dir=1002 exit=0 dist=350 type=1 road=人民路"), seen())
+        // 车机选的是腾讯地图：换成腾讯的编号和类型。环岛带出口
+        SettingServerController.mapType = 0
+        assertNull(result { Car.sendTurn(6, 120, "环岛路", 1, it) })
+        assertNull(result { Car.clearTurn(it) })
+        assertEquals(listOf("navi state=1 guide=2 dir=5 exit=1 dist=120 type=2 road=环岛路", "navi state=2 guide=0 dir=0 exit=0 dist=-1 type=2 road="), seen())
+        SettingServerController.mapType = 1
+        assertNull(result { Car.clearTurn(it) })
+        assertEquals(listOf("navi state=2 guide=0 dir=1000 exit=0 dist=-1 type=1 road="), seen())
+        // 仪表不收：把原因带回来
+        MeterServiceController.accept = false
+        assertEquals("仪表没有接收", result { Car.sendTurn(2, 100, "", 0, it) })
+        MeterServiceController.accept = true
+        seen()
+        // 曲目：先切到给爱趣听留的音源，再发文字
+        assertNull(result { Car.sendTrack("海边的周末", "木吉他合集", "夏日公路", it) })
+        assertEquals(listOf("source 8", "track CarPlay|0|海边的周末|木吉他合集|夏日公路"), seen())
+
+        // ---- 昼夜：跟车灯。回调带的值不用（故意给反的），以重新读到的为准
+        assertEquals("+跟车灯", Car.nightState)
+        assertEquals("+跟车灯", Car.nightText())
+        assertFalse(Car.night)
+        var turned = 0
+        Car.onNight = Runnable { turned++ }
+        MiscController.now = 1
+        MiscController.listener.get()!!.onDayNightChanged(0)
+        settle("变成黑夜") { Car.night }
+        MiscController.now = 0
+        MiscController.listener.get()!!.onDayNightChanged(1)
+        settle("变回白天") { !Car.night }
+        assertEquals(2, turned)
+        Car.onNight = null
+        assertFalse("取昼夜时传的必须是新建的对象", MiscController.sharedObject)
+
+        // ---- 适配层服务。先来一个不给车速的：按键注册上，车速改收脉冲
+        val conn = shadowOf(app).boundServiceConnections.single()
+        assertEquals("?没连上", Car.keyState)
+        val plain = Server("{\"cabinKey_supported\":true,\"vehicleBasicInfo_getDayNightMode_supported\":true}")
+        conn.onServiceConnected(null, plain)
+        settle("握手") { Car.keyState == "+已注册" && GpsChipsController.listener != null }
+        assertTrue(plain.version!!.contains("\"mVersionName\":\"3.8.5.38\""))
+        assertNull("昼夜已经有了，不再向它要", plain.vehicleListener)
+        assertEquals("+车速脉冲", Car.speedText())
+        val pulse = GpsChipsController.GC_Speed()
+        pulse.speed = -10f                                   // 倒车是负的，米每秒
+        GpsChipsController.listener.get()!!.OnSpeedChanged(pulse)
+        assertEquals(36, Car.speed)
+        assertEquals("+车速脉冲，现在 36 km/h", Car.speedText())
+
+        // 服务问我们要哪些键
+        val d = Parcel.obtain()
+        val r = Parcel.obtain()
+        d.writeInterfaceToken("com.tencent.tai.pal.input.ICabinKeyEventHandlerAidl")
+        assertTrue(plain.keyHandler!!.transact(1, d, r, 0))
+        r.readException()
+        assertEquals(1, r.readInt())
+        assertEquals(listOf(5, 8, 9), r.readArrayList(null))
+        d.recycle(); r.recycle()
+
+        // 按键：按下不算，松开算；同一次按键的「点击」不再算一次；长按、别的键不算
+        var pressed = 0
+        Car.onKey = Runnable { pressed++ }
+        plain.key(1, 9, 1000)
+        plain.key(2, 9, 1000)
+        settle("下一首") { Car.key == 1 && pressed == 1 }
+        plain.key(4, 9, 1000)
+        plain.key(2, 9, 1000, long = true)
+        plain.key(2, 3, 1500)
+        plain.key(4, 8, 2000)
+        settle("上一首") { Car.key == 0 }
+        plain.key(2, 5, 3000)
+        settle("播放暂停") { Car.key == 2 }
+        assertEquals(3, pressed)
+        assertTrue(Car.keyAt > 0)
+        Car.onKey = null
+
+        // 服务重启后换了一个给车速的：读一次当前车速，之后它变了通知我们
+        val full = Server("{\"cabinKey_supported\":true,\"vehicleBasicInfo_getSpeed_supported\":true,\"vehicleBasicInfo_registerOnVehicleSpeedListener_unregisterOnVehicleSpeedListener_supported\":true}")
+        conn.onServiceDisconnected(null)
+        assertEquals("?服务断了", Car.keyState)
+        conn.onServiceConnected(null, full)
+        settle("重新握手") { full.speedListener != null && Car.keyState == "+已注册" }
+        settle("当前车速") { Car.speed == 62 }
+        assertEquals("+适配层服务，现在 62 km/h", Car.speedText())
+        full.one(full.speedListener!!, "com.tencent.tai.pal.vehiclebasicinfo.ISpeedListenerAidl", 1) { it.writeFloat(87.6f) }
+        assertEquals(88, Car.speed)
+    }
+
+    @Test
+    fun undoRemembersWhatWasChanged() {
+        val store = RuntimeEnvironment.getApplication().getSharedPreferences("undo", 0)
+        val undo = Undo(store, "boot-a")
+        assertTrue(undo.pending().isEmpty())
+        assertTrue(undo.note(Undo.I2C, 0b110_110_000))       // 原来是 660
+        assertTrue(undo.note(Undo.WIFI, 1))
+        // 进程被杀后重新起来：这次开机改的都还在，命令是按那个数填出来的
+        var steps = Undo(store, "boot-a").pending()
+        assertEquals(listOf("i2c" to "chmod 660 /dev/i2c-1", "wifi" to null), steps.map { it.what to it.command })
+        undo.done(Undo.I2C)
+        assertEquals(listOf("wifi"), undo.pending().map { it.what })
+        // 重启过了：设备节点是新建的，不用管，记录擦掉；系统 Wi-Fi 的开关还要还原
+        undo.note(Undo.I2C, 0b110_110_000)
+        steps = Undo(store, "boot-b").pending()
+        assertEquals(listOf("wifi"), steps.map { it.what })
+        assertFalse(store.contains("i2c"))
+        undo.done(Undo.WIFI)
+        assertTrue(undo.pending().isEmpty())
+        // 记录里的数不像一个权限：不拿它去拼命令
+        store.edit().putInt("i2c", 99999).putString("i2c_boot", "boot-a").commit()
+        assertTrue(undo.pending().isEmpty())
+        assertFalse(store.contains("i2c"))
+    }
+}

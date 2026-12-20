@@ -110,7 +110,23 @@ android {
     testOptions { unitTests { isIncludeAndroidResources = true } }
 }
 
+// 车机系统自带类库的签名（src/stubs）：只参加编译，不进安装包，运行时用车机上的那一份。
+val pioneerStubs = tasks.register<JavaCompile>("pioneerStubs") {
+    source = fileTree("src/stubs/java")
+    classpath = files(androidComponents.sdkComponents.bootClasspath)
+    destinationDirectory.set(layout.buildDirectory.dir("pioneerStubs"))
+    sourceCompatibility = "17"
+    targetCompatibility = "17"
+}
+
+val pioneerStubsJar = tasks.register<Jar>("pioneerStubsJar") {
+    from(pioneerStubs.flatMap { it.destinationDirectory })
+    archiveFileName.set("pioneer-stubs.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("pioneerStubsJar"))
+}
+
 dependencies {
+    compileOnly(files(pioneerStubsJar.flatMap { it.archiveFile }))
     testImplementation("junit:junit:4.13.2")
     // 只在电脑上跑测试时用：不连车机也能把界面画成图片来检查。不进安装包。
     testImplementation("org.robolectric:robolectric:4.17")
@@ -148,6 +164,8 @@ val hostJni = tasks.register<HostJni>("hostJni") {
 tasks.withType<Test>().configureEach {
     dependsOn(hostJni)
     systemProperty("camry.jni", hostJni.get().library.get().asFile.path)
+    // 测试里假的先锋类库要像车机上的本地方法那样改传进来的 Integer 对象
+    jvmArgs("--add-opens=java.base/java.lang=ALL-UNNAMED")
 }
 
 val dhcpTest = tasks.register<HostCTest>("dhcpTest") {

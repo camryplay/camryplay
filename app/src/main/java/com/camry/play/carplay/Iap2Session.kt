@@ -108,6 +108,8 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     /** 动作之后要上的路。 */
     var road = ""; private set
     private var current = -1
+    /** 当前这个动作在路线里的编号，没有是 -1。换了一个动作它就变。 */
+    val step: Int get() = current
     private val stepIndex = IntArray(16) { -1 }
     private val stepType = IntArray(16)
     private val stepRoad = Array(16) { "" }

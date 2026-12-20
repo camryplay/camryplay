@@ -79,7 +79,10 @@ private fun statusTab(a: MainActivity): View {
             body.post { if (body.isAttachedToWindow) show(clockNow()) }
         }, "probe").start()
     }
-    foot.add(a.btn("重新检测", R.drawable.ic_pulse) { test() }, WRAP, 64)
+    foot.add(a.btn("重新检测", R.drawable.ic_pulse) {
+        Car.retry(a)
+        test()
+    }, WRAP, 64)
     body.add(foot, MATCH, 68)
     body.whileAttached({ test() }, {})
     return body
@@ -179,9 +182,10 @@ private fun hudTab(a: MainActivity): View {
     // 发送按钮跟在输入项下面，不放到屏幕底部中间。
     val acts = a.row(10)
     acts.add(a.btn("发送到 HUD", 0, Btn.PRI) {
-        sent(Car.sendTurn(turn, distance, ROADS[road], if (turn == Car.ROUNDABOUT) 1 else 0), false)
+        // 结果过一会儿才回来（发送在车辆侧自己的线程上做），回来时页面可能已经换走了
+        Car.sendTurn(Car.MANEUVERS[turn], distance, ROADS[road], if (turn == Car.ROUNDABOUT) 1 else 0) { if (right.isAttachedToWindow) sent(it, false) }
     }, 0, 68, 1f)
-    acts.add(a.btn("清除") { sent(Car.clearTurn(), true) }, WRAP, 68).setPadding(a.dp(32), 0, a.dp(32), 0)
+    acts.add(a.btn("清除") { Car.clearTurn { if (right.isAttachedToWindow) sent(it, true) } }, WRAP, 68).setPadding(a.dp(32), 0, a.dp(32), 0)
     left.add(acts, MATCH, WRAP, mt = 24)
 
     val body = a.row(64, Gravity.FILL_VERTICAL)
@@ -210,9 +214,10 @@ private fun musicTab(a: MainActivity): View {
     }
     val result = a.label("", 20, c.mu, 500)
     left.add(a.btn("发送到仪表", 0, Btn.PRI) {
-        val e = Car.sendTrack(SAMPLE[0], SAMPLE[1], SAMPLE[2])
-        result.text = if (e == null) "发送成功 · ${clockNow()}" else "发送失败：$e"
-        result.setTextColor(if (e == null) c.ok else c.bad)
+        Car.sendTrack(SAMPLE[0], SAMPLE[1], SAMPLE[2]) { e ->
+            result.text = if (e == null) "发送成功 · ${clockNow()}" else "发送失败：$e"
+            result.setTextColor(if (e == null) c.ok else c.bad)
+        }
     }, MATCH, 68, mt = 24)
     left.add(result, MATCH, WRAP, mt = 14)
 

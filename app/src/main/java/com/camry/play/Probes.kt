@@ -34,10 +34,10 @@ object Probes {
             // 一行放不下完整的原因：界面只显示冒号前面的，完整的进日志
             com.camry.play.carplay.Crypto.selfTest()?.let { Logs.warn("加解密自检：$it"); "-" + it.substringBefore('：') } ?: "+系统库可用"
         },
-        Probe("车速") { LATER },
-        Probe("昼夜") { LATER },
-        Probe("仪表服务") { LATER },
-        Probe("方控") { LATER },
+        Probe("车速") { Car.speedText() },
+        Probe("昼夜") { Car.nightText() },
+        Probe("仪表服务") { Car.meterState },
+        Probe("方控") { Car.keyState },
     )
 
     /** 系统里有没有这个名字的 binder 服务。 */

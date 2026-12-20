@@ -1,0 +1,49 @@
+package com.camry.play
+
+import android.annotation.SuppressLint
+import android.content.SharedPreferences
+
+/**
+ * 记下「改过、还没改回去」的系统状态，保证最后能改回去。
+ *
+ * 用法：动手改之前先 [note]（落了盘才返回），改回去之后 [done]。正常退出时照 [pending] 一项项还原；
+ * app 被杀、崩了来不及还原的，下次启动时 [pending] 里还有，先把它们还原了再做别的。
+ *
+ * 存的只是「哪一项」和一个数。还原用的命令是这里写死的，只把那个数按格式填进去，不从文件里读命令。
+ * 在后台线程上用（会写盘）。
+ */
+@SuppressLint("ApplySharedPref")   // 记录必须先落盘，才能去改
+class Undo(private val store: SharedPreferences, private val boot: String) {
+    /** 一项还原。[command] 是要用 root 跑的命令；null 表示不用 root，调用方按 [what] 自己做。 */
+    class Step(val what: String, val command: String?)
+
+    /** 记一笔。[value] 的含义看是哪一项：[I2C] 是节点原来的权限，[WIFI] 固定给 1。写盘失败返回 false，这时不要去改。 */
+    fun note(what: String, value: Int): Boolean = store.edit().putInt(what, value).putString(what + BOOT, boot).commit()
+
+    fun done(what: String) {
+        store.edit().remove(what).remove(what + BOOT).commit()
+    }
+
+    /** 还没还原的，按该做的顺序。 */
+    fun pending(): List<Step> {
+        val out = ArrayList<Step>(2)
+        // 设备节点每次开机都是新建的：不是这次开机改的就不用管了，把记录擦掉
+        if (store.contains(I2C)) {
+            val mode = store.getInt(I2C, -1)
+            if (store.getString(I2C + BOOT, null) != boot || mode !in 0..511) done(I2C)
+            else out.add(Step(I2C, "chmod " + Integer.toOctalString(mode) + " /dev/i2c-1"))
+        }
+        // 系统 Wi-Fi 的开关重启后还在，所以不看是哪次开机
+        if (store.getInt(WIFI, 0) == 1) out.add(Step(WIFI, null))
+        return out
+    }
+
+    companion object {
+        /** 鉴权芯片的设备节点：用之前放开了权限。 */
+        const val I2C = "i2c"
+
+        /** 系统 Wi-Fi：起热点之前把它关了，原来是开着的。 */
+        const val WIFI = "wifi"
+        private const val BOOT = "_boot"
+    }
+}

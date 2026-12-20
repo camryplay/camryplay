@@ -1,0 +1,138 @@
+package com.camry.play;
+
+import android.annotation.SuppressLint;
+import android.os.Looper;
+
+import java.lang.ref.WeakReference;
+
+import jp.pioneer.ceam.MeterService.MeterAudioIQTInfo;
+import jp.pioneer.ceam.MeterService.MeterNaviInfo;
+import jp.pioneer.ceam.MeterService.MeterServiceController;
+import jp.pioneer.ceam.handler.GpsChipsController;
+import jp.pioneer.ceam.handler.GpsChipsListener;
+import jp.pioneer.ceam.widget.MiscManager.MiscController;
+import jp.pioneer.ceam.widget.MiscManager.MiscManagerListener;
+import jp.pioneer.ceam.widget.SettingServer.SettingServerController;
+
+/**
+ * 对车机系统自带类库的调用，全在这一个文件里：仪表和 HUD、昼夜、车速脉冲。
+ *
+ * 这些类在车机的启动类路径里，安装包里没有。类不在、它要的本地库加载不了，第一次用到时会抛错，
+ * 所以每个 open 都可能抛 Throwable，由 [Car] 接住并记下原因。只在 [Car] 的线程上用。
+ *
+ * 用 Java 写是因为取昼夜的那个接口把结果写进传进去的 Integer 对象里：必须传一个新建的对象。
+ * 换成 Kotlin 的 Int 会被装箱成系统缓存里共用的那个对象，改它等于改了全进程的这个数。
+ */
+final class Pioneer {
+    interface Events {
+        /** 车灯变了。[night] 是现在是不是黑夜。 */
+        void night(boolean night);
+
+        /** 车速，km/h。 */
+        void speed(int kmh);
+    }
+
+    private MeterServiceController meter;
+    private SettingServerController setting;
+    private final MeterNaviInfo navi = new MeterNaviInfo();
+    private final MeterAudioIQTInfo track = new MeterAudioIQTInfo();
+
+    private MiscController misc;
+    // 监听器自己拿着：车机那边只存弱引用，我们不拿着它就被回收了
+    private MiscManagerListener miscListener;
+    private WeakReference<MiscManagerListener> miscRef;
+    private GpsChipsListener speedListener;
+    private WeakReference<GpsChipsListener> speedRef;
+
+    // ---------------------------------------------------------------- 仪表、HUD
+
+    void openMeter() {
+        setting = SettingServerController.getInstance();
+        meter = MeterServiceController.getInstance();
+    }
+
+    /** 车机当前选的地图是不是高德。仪表只收和它一致的那套编号。读不到按高德。 */
+    boolean amap() {
+        return setting.getMapType() != 0;
+    }
+
+    /** 显示一个转向。[code] 是 [Turns#code] 给的编号，[exit] 是环岛出口（不是环岛给 0）。 */
+    boolean turn(boolean amap, int code, int distance, String road, int exit) {
+        navi.setNaviState(1);                 // 在导航
+        navi.setGuideState(2);                // 逐个路口提示
+        navi.setGuideDir(code);
+        navi.setRoundAboutNum(exit);
+        navi.setNextRdDistance(distance);     // 米
+        navi.setNaviInfoType(amap ? 1 : 2);
+        navi.setNextRdName(road);
+        return meter.setNaviInfo(navi);
+    }
+
+    /** 收回转向提示。 */
+    boolean clear(boolean amap) {
+        navi.setNaviState(2);                 // 不在导航
+        navi.setGuideState(0);
+        navi.setGuideDir(Turns.INSTANCE.none(amap));
+        navi.setRoundAboutNum(0);
+        navi.setNextRdDistance(-1);
+        navi.setNaviInfoType(amap ? 1 : 2);
+        navi.setNextRdName("");
+        return meter.setNaviInfo(navi);
+    }
+
+    /** 曲目显示到仪表：走车机给爱趣听留的那个音源（8）。仪表只显示文字。 */
+    boolean track(String title, String artist, String album) {
+        track.setSourceName("CarPlay");
+        track.setTrackNum(0);
+        track.setTrackName(title);
+        track.setArtistName(artist);
+        track.setAlbumName(album);
+        return meter.setSourceType(8) && meter.setAudioIQTInfo(track);
+    }
+
+    // ---------------------------------------------------------------- 昼夜
+
+    /** 开始跟车灯。返回现在是不是黑夜；读不到时抛错。回调在调用这个方法的线程上。 */
+    boolean openNight(final Events events) {
+        misc = MiscController.getInstance();
+        boolean now = night();
+        miscListener = new MiscManagerListener() {
+            @Override
+            public void onDayNightChanged(int status) {
+                // 不用回调带的值：它和读取接口的白天黑夜是不是同一个方向没有确认过，重新读一次最稳
+                try {
+                    events.night(night());
+                } catch (IllegalStateException e) {
+                    // 这一次没读到：保持原样
+                }
+            }
+        };
+        miscRef = new WeakReference<>(miscListener);
+        misc.registerMiscManagerListener(miscRef);
+        return now;
+    }
+
+    @SuppressWarnings("deprecation")
+    @SuppressLint("UseValueOf")
+    private boolean night() {
+        Integer out = new Integer(-1);        // 必须是新建的对象，见类注释
+        if (misc.getDayNightSts(out) != 0 || out < 0) throw new IllegalStateException("读不到昼夜状态");
+        return out == 1;
+    }
+
+    // ---------------------------------------------------------------- 车速
+
+    /** 开始收车速脉冲。回调在 [looper] 的线程上，每个脉冲周期一次。 */
+    void openSpeed(final Events events, Looper looper) {
+        GpsChipsController gps = GpsChipsController.getInstance();
+        speedListener = new GpsChipsListener(looper) {
+            @Override
+            public void OnSpeedChanged(GpsChipsController.GC_Speed s) {
+                // 米每秒，倒车是负的
+                events.speed((int) (Math.abs(s.speed) * 3.6f + 0.5f));
+            }
+        };
+        speedRef = new WeakReference<>(speedListener);
+        gps.registerListener(speedRef);
+    }
+}

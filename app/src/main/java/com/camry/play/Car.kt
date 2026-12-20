@@ -1,11 +1,27 @@
 package com.camry.play
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+
 /**
- * 车辆侧：昼夜、车速、HUD、仪表、方控。只在主线程读写。
- * 车辆集成还没有接上：状态都是默认值，发送都返回「未接入」。
+ * 车辆侧：昼夜、车速、HUD、仪表、方控。
+ *
+ * 用的都是车机自带的东西，我们只有薄薄一层调用：
+ * - 仪表和 HUD：先锋的仪表类库（[Pioneer]）。
+ * - 昼夜：先锋的类库跟车灯；用不了就问适配层服务（[Pal]）。
+ * - 车速：适配层服务，有变化才通知；它不支持就收先锋的车速脉冲；都没有就是 -1，由设置里的默认车速顶上。
+ * - 方控：适配层服务。
+ *
+ * 所有对车机的调用都在一个专门的线程（"car"）上做，主线程不等它。没有事件时这个线程不醒。
+ * 实机上还没有验证过：每一项现在走的是哪条路、为什么不行，调试页「车机状态」里看得到。
  */
-object Car {
-    /** 车灯是否开着（黑夜）。 */
+@SuppressLint("ApplySharedPref")   // 「正在加载」那一笔必须先落盘再动手，见 attempt
+object Car : HudFeed.Out {
+    /** 车灯是否开着（黑夜）。只在主线程读写。 */
     var night = false
         set(v) {
             if (field == v) return
@@ -14,36 +30,212 @@ object Car {
         }
     var onNight: Runnable? = null
 
-    /** 当前车速（km/h）；取不到是 -1。 */
-    var speed = -1
+    /** 当前车速（km/h）；取不到是 -1。哪个线程都能读。 */
+    @Volatile var speed = -1
 
-    /** 最近一次方向盘按键：0 上一首、1 下一首、2 播放暂停；没有是 -1。 */
+    /** 最近一次方向盘按键：0 上一首、1 下一首、2 播放暂停；没有是 -1。只在主线程读写。 */
     var key = -1
     var keyAt = 0L
     var onKey: Runnable? = null
 
-    /** 正在播放的曲目；没有时歌名是空的。 */
+    /** 正在播放的曲目；没有时歌名是空的。只在主线程读写。 */
     var title = ""
     var artist = ""
     var album = ""
 
+    /** 调试页能发的几种转向，和它们对应的手机动作编号。 */
     val TURNS = arrayOf("左转", "右转", "直行", "掉头", "环岛", "到达")
+    val MANEUVERS = intArrayOf(1, 2, 3, 4, 6, 12)
     const val ROUNDABOUT = 4
 
-    /**
-     * 把一个转向显示到 HUD 和仪表。成功返回 null，失败返回原因。
-     * 环岛必须带非 0 的出口序号，否则 HUD 只画普通箭头；调试页固定发 1。
-     */
-    fun sendTurn(turn: Int, distance: Int, road: String, exit: Int): String? {
-        Logs.warn("HUD 没发出去：仪表服务还没有接上（${TURNS[turn]} $distance 米 $road）")
-        return "仪表服务还没有接上"
+    /** 四项各自的状态，给调试页看：第一个字符 + 正常、- 异常、? 还没接上，后面是说明。 */
+    @Volatile var meterState = "?未接入"; private set
+    @Volatile var nightState = "?未接入"; private set
+    @Volatile var speedState = "?未接入"; private set
+    val keyState: String get() = pal?.keys ?: "?未接入"
+
+    private val main = Handler(Looper.getMainLooper())
+    private var car: Handler? = null
+    private var pioneer: Pioneer? = null
+    private var meter = false
+    @Volatile private var pal: Pal? = null
+    private var guard: SharedPreferences? = null
+    // 上一次发转向失败的原因：同一个原因只记一次日志，免得导航时每秒一行
+    private var turnProblem: String? = null
+
+    private val fromCar = object : Pioneer.Events, Pal.Events {
+        override fun night(night: Boolean) {
+            main.post { Car.night = night }
+        }
+
+        override fun speed(kmh: Int) {
+            speed = kmh
+        }
+
+        override fun key(key: Int) {
+            main.post { pressed(key) }
+        }
+
+        // 适配层握完手了：它不给车速的话，改收车速脉冲
+        override fun attached() {
+            val p = pioneer ?: return
+            val looper = Looper.myLooper() ?: return
+            if (pal?.speed?.get(0) == '-' && speedState[0] != '+') speedState = attempt("speed", "车速类库") {
+                p.openSpeed(this, looper)
+                "+车速脉冲"
+            }
+        }
     }
 
-    fun clearTurn(): String? = "仪表服务还没有接上"
+    /** app 启动时在主线程调一次。 */
+    fun start(context: Context) {
+        if (car != null) return
+        val app = context.applicationContext
+        val t = HandlerThread("car")
+        t.start()
+        val h = Handler(t.looper)
+        car = h
+        h.post { connect(app, t.looper) }
+    }
 
-    /** 把曲目显示到仪表。成功返回 null，失败返回原因。 */
-    fun sendTrack(title: String, artist: String, album: String): String? {
-        Logs.warn("曲目没发出去：仪表服务还没有接上（$title · $artist）")
-        return "仪表服务还没有接上"
+    /** 调试页点「重新检测」：上次加载时把进程弄死、因此被跳过的类库，再试一次。 */
+    fun retry(context: Context) {
+        val h = car ?: return
+        val app = context.applicationContext
+        h.post {
+            val g = guard ?: return@post
+            if (g.all.isEmpty()) return@post
+            g.edit().clear().commit()
+            connect(app, h.looper)
+            fromCar.attached()
+        }
+    }
+
+    private fun connect(app: Context, looper: Looper) {
+        guard = app.getSharedPreferences("car", Context.MODE_PRIVATE)
+        val p = pioneer ?: Pioneer().also { pioneer = it }
+
+        if (!meter) meterState = attempt("meter", "仪表类库") {
+            p.openMeter()
+            meter = true
+            "+已接上，地图是${if (p.amap()) "高德" else "腾讯"}"
+        }
+        if (nightState[0] != '+') nightState = attempt("night", "昼夜类库") {
+            val now = p.openNight(fromCar)
+            fromCar.night(now)
+            "+跟车灯"
+        }
+
+        // 适配层服务：方控只有它；车速先问它；昼夜在上面不行时问它
+        if (pal == null) {
+            val l = Pal(Handler(looper), fromCar)
+            l.wantSpeed = true
+            l.wantNight = nightState[0] != '+'
+            if (l.bind(app)) pal = l else Logs.warn("车机上没有适配层服务，方控收不到")
+        }
+        if (pal == null && speedState[0] != '+') speedState = attempt("speed", "车速类库") {
+            p.openSpeed(fromCar, looper)
+            "+车速脉冲"
+        }
+    }
+
+    /**
+     * 试着接上一项先锋类库，返回它的状态。
+     *
+     * 类不在、本地库加载不了会抛错，接住记下原因。本地库要是直接把进程弄死，我们接不住，而 app 又是开机自启的，
+     * 会变成反复启动反复死。所以动手之前先落盘记一笔，成功或者抛错之后擦掉；下次启动看到这一笔还在，
+     * 就知道上次死在这里，这一项跳过，等用户在调试页点「重新检测」再试。
+     */
+    private fun attempt(name: String, what: String, open: () -> String): String {
+        val g = guard ?: return "?未接入"
+        if (g.getBoolean(name, false)) {
+            Logs.warn("上次加载${what}时进程死了，这次跳过（调试页「重新检测」会再试）")
+            return "-上次加载时崩了"
+        }
+        g.edit().putBoolean(name, true).commit()
+        val state = try {
+            open()
+        } catch (e: Throwable) {
+            Logs.warn("${what}用不了：${e.javaClass.simpleName} ${e.message ?: ""}")
+            "-" + when (e) {
+                is NoClassDefFoundError, is ClassNotFoundException -> "车机上没有这个类库"
+                is UnsatisfiedLinkError -> "本地库加载不了"
+                else -> e.message ?: e.javaClass.simpleName
+            }
+        }
+        g.edit().remove(name).commit()
+        return state
+    }
+
+    /** 车速那一行的说明：适配层给的优先，其次车速脉冲。 */
+    fun speedText(): String {
+        val p = pal?.speed
+        val state = if (p != null && p[0] == '+') "+适配层服务" else if (speedState[0] == '+') speedState else p ?: speedState
+        return if (state[0] == '+' && speed >= 0) "$state，现在 $speed km/h" else state
+    }
+
+    /** 昼夜那一行的说明。 */
+    fun nightText(): String {
+        if (nightState[0] == '+') return nightState
+        val p = pal?.night ?: return nightState
+        return if (p[0] == '+') "+适配层服务" else nightState
+    }
+
+    private fun pressed(k: Int) {
+        key = k
+        keyAt = System.currentTimeMillis()
+        onKey?.run()
+        Cast.mediaKey(k)
+    }
+
+    // ---------------------------------------------------------------- 发到仪表、HUD
+
+    /**
+     * 把一个转向显示到 HUD 和仪表。[maneuver] 是手机的动作编号，[exit] 是环岛出口（不是环岛给 0）。
+     * 环岛必须带非 0 的出口序号，否则 HUD 只画普通箭头。
+     * 哪个线程都能调；[done] 在主线程上被叫到，成功给 null，失败给原因。
+     */
+    fun sendTurn(maneuver: Int, distance: Int, road: String, exit: Int, done: ((String?) -> Unit)?) {
+        onCar(done) { p ->
+            val amap = p.amap()
+            if (p.turn(amap, Turns.code(maneuver, amap), distance, road, exit)) null else "仪表没有接收"
+        }
+    }
+
+    fun clearTurn(done: ((String?) -> Unit)?) {
+        onCar(done) { p -> if (p.clear(p.amap())) null else "仪表没有接收" }
+    }
+
+    /** 把曲目显示到仪表。 */
+    fun sendTrack(title: String, artist: String, album: String, done: ((String?) -> Unit)?) {
+        onCar(done) { p -> if (p.track(title, artist, album)) null else "仪表没有接收" }
+    }
+
+    private fun onCar(done: ((String?) -> Unit)?, what: (Pioneer) -> String?) {
+        val h = car
+        if (h == null) {
+            if (done != null) main.post { done("车辆侧还没有启动") }
+            return
+        }
+        h.post {
+            val p = pioneer
+            val problem = if (p == null || !meter) meterState.substring(1) else try {
+                what(p)
+            } catch (e: Throwable) {
+                e.message ?: e.javaClass.simpleName
+            }
+            if (done != null) main.post { done(problem) }
+        }
+    }
+
+    // 导航时的转向（HudFeed 调，每秒最多一次）：失败的原因变了才记日志
+    override fun turn(maneuver: Int, distance: Int, road: String, exit: Int) = sendTurn(maneuver, distance, road, exit, ::turnResult)
+
+    override fun clear() = clearTurn(::turnResult)
+
+    private fun turnResult(problem: String?) {
+        if (problem == turnProblem) return
+        turnProblem = problem
+        if (problem != null) Logs.warn("HUD 没发出去：$problem") else Logs.v { "HUD 恢复正常" }
     }
 }

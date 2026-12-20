@@ -65,6 +65,10 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         arm()
     }
 
+    // 导航转向什么时候上 HUD。只在 iAP2 的线程上用
+    private val hud = HudFeed(Car)
+    private val lead = IntArray(4)
+
     // 上一次发给仪表的曲目，只在主线程用
     private var sentTitle = ""
     private var sentArtist = ""
@@ -233,6 +237,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         h?.post {
             tunnel?.close()
             tunnel = null
+            hud.stop()
         }
         t?.quitSafely()
         Audio.end()
@@ -298,13 +303,16 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             if (title == sentTitle && artist == sentArtist) return@post
             sentTitle = title
             sentArtist = artist
-            if (title.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack(title, artist, album)
+            if (title.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack(title, artist, album, null)
         }
     }
 
     override fun onRoute(s: Iap2Session) {
-        // 动作类型到 HUD 图标的对应在车辆侧，还没有接上
         Logs.v { "导航：${if (s.routeActive) "动作 ${s.maneuver}，${s.distance} 米，${s.road}" else "结束"}" }
+        for (i in lead.indices) lead[i] = Prefs[Prefs.LEAD[i]]
+        // 取不到车速时按设置里的默认车速算
+        val speed = Car.speed.let { if (it >= 0) it else Prefs.SPEEDS[Prefs[Prefs.SPEED].coerceIn(0, 2)] }
+        hud.update(s.routeActive && Prefs.on(Prefs.HUD), s.step, s.maneuver, s.distance, s.road, speed, lead)
     }
 
     override fun onClosed(reason: String) = Logs.warn("隧道里的 iAP2 断了：$reason")
