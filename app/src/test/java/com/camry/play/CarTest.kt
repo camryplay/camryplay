@@ -164,7 +164,7 @@ class CarTest {
         assertEquals("?没连上", Car.keyState)
         val plain = Server("{\"cabinKey_supported\":true,\"vehicleBasicInfo_getDayNightMode_supported\":true}")
         conn.onServiceConnected(null, plain)
-        settle("握手") { Car.keyState == "+已注册" && GpsChipsController.listener != null }
+        settle("握手") { Car.keyState == "+已注册" && Car.speedText() == "+车速脉冲" }
         assertTrue(plain.version!!.contains("\"mVersionName\":\"3.8.5.38\""))
         assertNull("昼夜已经有了，不再向它要", plain.vehicleListener)
         assertEquals("+车速脉冲", Car.speedText())

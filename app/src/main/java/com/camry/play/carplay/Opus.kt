@@ -15,23 +15,26 @@ object Opus {
     val ready: Boolean get() = problem == null
 
     /**
-     * 加载。系统不让应用直接打开这个库时，把它复制到应用自己的目录 [dir] 里再打开（复制品随应用卸载消失）。
+     * 加载。这台车机的系统不让应用直接打开这个库，也不让打开它依赖的 libc++，
+     * 所以给了 [dir]（应用自己的目录）时，把两个都复制进去，先开 libc++ 再开它；复制品随应用卸载消失。
      * 会读写文件，不要在主线程调。[jni]、[lib] 只在电脑上测试时给。
      */
     fun load(dir: File?, jni: String? = null, lib: String = "/system/lib/libopus.so"): String? {
         if (problem == null) return null
         problem = try {
             if (jni == null) System.loadLibrary("camry") else System.load(jni)
-            var missing = open0(lib)
-            if (missing == "libopus" && dir != null) {
-                val src = File(lib)
-                val copy = File(dir, "libopus.so")
-                if (src.exists()) {
-                    if (!copy.exists() || copy.length() != src.length()) src.copyTo(copy, true)
-                    missing = open0(copy.path)
-                }
+            var path = lib
+            if (dir != null) {
+                val cxx = File(File(lib).parentFile, "libc++.so")
+                if (cxx.exists()) System.load(Crypto.mirror(cxx, dir).path)
+                path = Crypto.mirror(File(lib), dir).path
             }
-            if (missing == "libopus") "系统里的 libopus 打不开" else missing?.let { "系统的 libopus 缺 $it" }
+            val r = open0(path)
+            when {
+                r == null -> null
+                r.startsWith("!") -> "系统里的 libopus 打不开：" + r.substring(1)
+                else -> "系统的 libopus 缺 $r"
+            }
         } catch (e: Throwable) {
             "转接层加载不了：${e.message}"
         }

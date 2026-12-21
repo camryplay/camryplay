@@ -71,7 +71,7 @@ for d in /sys/bus/i2c/devices/*; do echo "$d: $(cat $d/name 2>/dev/null)"; done'
 # ---------------------------------------------------------------- Wi-Fi
 ask 04-wifi '
 ip link
-ls -l /system/bin/hostapd /system/bin/wpa_supplicant /system/bin/dnsmasq /system/bin/iw /system/xbin/iw /system/bin/iwconfig 2>&1
+ls -l /system/bin/hostapd /system/bin/hw/hostapd /system/bin/wpa_supplicant /system/bin/hw/wpa_supplicant /system/bin/dnsmasq /system/bin/iw /system/xbin/iw /system/bin/iwconfig /system/bin/wl 2>&1
 ls -l /system/etc/wifi /system/etc/firmware /system/vendor/firmware /vendor/firmware 2>&1
 lsmod 2>&1
 cat /sys/module/bcmdhd/parameters/firmware_path /sys/module/dhd/parameters/firmware_path 2>&1
@@ -107,7 +107,7 @@ for s in EVP_aead_chacha20_poly1305 EVP_AEAD_CTX_seal X25519 ED25519_sign ED2551
 for s in opus_encoder_create opus_encode opus_encoder_ctl opus_decoder_create opus_decode; do echo "libopus $s $(grep -c $s /system/lib/libopus.so)"; done'
 
 # ---------------------------------------------------------------- 编解码器
-ask 09-codecs 'ls -l /system/etc/media_codecs*.xml /vendor/etc/media_codecs*.xml 2>&1; cat /system/etc/media_codecs.xml /vendor/etc/media_codecs.xml 2>/dev/null'
+ask 09-codecs 'ls -l /system/etc/media_codecs*.xml /vendor/etc/media_codecs*.xml 2>&1; cat /system/etc/media_codecs*.xml /vendor/etc/media_codecs*.xml 2>/dev/null'
 
 # ---------------------------------------------------------------- 网络：地址、路由、谁在听哪些端口、系统的服务发现
 ask 10-net '
@@ -129,11 +129,14 @@ ask 12-package "pm path $PKG; dumpsys package $PKG | head -80; echo '== 别处�
 ask 13-boot 'dumpsys activity broadcasts | grep -i -E "warp|EXTEND_ACTION|BOOT_COMPLETED" | head -40'
 
 # ---------------------------------------------------------------- USB（有线投屏用）
-ask 14-usb 'cat /sys/class/android_usb/android0/state /sys/class/android_usb/android0/functions 2>&1; ls /sys/bus/usb/drivers 2>&1; pm list features | grep -i usb'
+ask 14-usb 'cat /sys/class/android_usb/android0/state 2>&1; getprop sys.usb.config; cat /sys/class/android_usb/android0/functions 2>/dev/null; ls /sys/bus/usb/drivers 2>&1; pm list features | grep -i usb'
 
 # 当前画面：直接传到电脑上，车机上不落文件
 printf '· %s\n' 15-screen
-"$ADB" exec-out screencap -p </dev/null >"$OUT/15-screen.png" 2>/dev/null
+# 这台车机的 screencap 会先打印两行字再出图，把图前面的东西切掉
+"$ADB" exec-out screencap -p </dev/null 2>/dev/null | python3 -c 'import sys
+d = sys.stdin.buffer.read(); i = d.find(b"\x89PNG")
+sys.stdout.buffer.write(d[i:] if i >= 0 else b"")' >"$OUT/15-screen.png"
 
 if [ "$PULL" = 1 ]; then
     mkdir -p "$OUT/system"

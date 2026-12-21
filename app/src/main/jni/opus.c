@@ -2,6 +2,7 @@
  * 系统 libopus 的转接层：运行时打开库、找到函数，编码和解码各一个入口。
  * 不带 Opus 的源码。
  */
+#include <stdio.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <stdint.h>
@@ -17,14 +18,19 @@ static void *(*f_dec_create)(int32_t rate, int channels, int *error);
 static int (*f_decode)(void *dec, const unsigned char *data, int32_t len, int16_t *pcm, int frame, int fec);
 static void (*f_dec_destroy)(void *dec);
 
-/* 打开库，找齐要用的函数。成功返回 null；打不开返回 "libopus"，否则返回缺的那个名字。 */
+/* 打开库，找齐要用的函数。成功返回 null；打不开返回 "!" 加原因，否则返回缺的那个名字。 */
 JNIEXPORT jstring JNICALL Java_com_camry_play_carplay_Opus_open0(JNIEnv *env, jclass c, jstring jpath) {
     (void)c;
     const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
     if (!path) return NULL;
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     (*env)->ReleaseStringUTFChars(env, jpath, path);
-    if (!lib) return (*env)->NewStringUTF(env, "libopus");
+    if (!lib) {
+        char why[256];
+        const char *e = dlerror();
+        snprintf(why, sizeof why, "!%s", e ? e : "");
+        return (*env)->NewStringUTF(env, why);
+    }
     const char *missing = NULL;
 #define NEED(var, name) \
     if (!missing && !(*(void **)&var = dlsym(lib, name))) missing = name

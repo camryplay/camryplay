@@ -25,7 +25,7 @@ class CryptoTest {
     private fun native() {
         val jni = System.getProperty("camry.jni")
         assumeTrue("没有电脑版的转接层", jni != null && File(jni).exists())
-        assumeTrue("电脑上没有同接口的加密库：${Crypto.load(jni, hostLib)}", Crypto.load(jni, hostLib) == null)
+        assumeTrue("电脑上没有同接口的加密库：${Crypto.load(null, jni, hostLib)}", Crypto.load(null, jni, hostLib) == null)
     }
 
     private val key = ByteArray(32) { (0x80 + it).toByte() }

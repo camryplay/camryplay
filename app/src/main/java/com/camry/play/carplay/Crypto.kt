@@ -1,5 +1,6 @@
 package com.camry.play.carplay
 
+import java.io.File
 import java.nio.ByteBuffer
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -19,17 +20,28 @@ object Crypto {
 
     val ready: Boolean get() = problem == null
 
-    /** 加载转接层和系统库。[jni] 是转接层的完整路径，不给就按名字找（装在车机上时）。 */
+    /**
+     * 加载转接层和系统库。这台车机的系统不让应用直接打开系统库（放行了也会弹一句警告），
+     * 所以给了 [dir]（应用自己的目录）时，先把库复制进去再打开；复制品随应用卸载消失。
+     * 会读写文件，不要在主线程调。[jni]、[lib] 只在电脑上测试时给。
+     */
     @Synchronized
-    fun load(jni: String? = null, lib: String = "libcrypto.so"): String? {
+    fun load(dir: File? = null, jni: String? = null, lib: String = "/system/lib/libcrypto.so"): String? {
         if (problem == null) return null
         problem = try {
             if (jni == null) System.loadLibrary("camry") else System.load(jni)
-            open0(lib)?.let { "系统加密库缺 $it" }
+            open0(if (dir != null) mirror(File(lib), dir).path else lib)?.let { "系统加密库缺 $it" }
         } catch (e: Throwable) {
             "转接层加载不了：${e.message}"
         }
         return problem
+    }
+
+    /** 把系统库复制到自己的目录里；大小一样就当已经复制过。 */
+    internal fun mirror(src: File, dir: File): File {
+        val copy = File(dir, src.name)
+        if (!copy.exists() || copy.length() != src.length()) src.copyTo(copy, true)
+        return copy
     }
 
     @JvmStatic

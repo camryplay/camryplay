@@ -47,7 +47,7 @@ class AirPlayTest {
 
     private fun native() {
         val jni = System.getProperty("camry.jni")
-        assumeTrue(jni != null && File(jni).exists() && Crypto.load(jni, "/usr/lib/libboringssl.dylib") == null)
+        assumeTrue(jni != null && File(jni).exists() && Crypto.load(null, jni, "/usr/lib/libboringssl.dylib") == null)
     }
 
     private val ref: Map<String, String> by lazy {

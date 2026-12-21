@@ -84,7 +84,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     private fun prepare() {
-        val problem = Crypto.load()
+        val problem = Crypto.load(app.filesDir)
         if (problem != null) {
             Logs.warn("投屏起不来：$problem")
             return

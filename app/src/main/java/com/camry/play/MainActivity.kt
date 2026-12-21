@@ -80,6 +80,8 @@ class MainActivity : Activity() {
         super.onCreate(saved)
         root = FrameLayout(this)
         setContentView(root)
+        // 要赶在第一次排版之前：晚了系统会先按「有顶栏」给内容留出高度，之后不再改回来
+        applyBars()
         // 投屏画面一直垫在最下面，应用界面盖在它上面
         projection = Projection(this) { openOverlay(::quickSheet) }
         root.addView(projection, FrameLayout.LayoutParams(MATCH, MATCH))
