@@ -58,8 +58,15 @@ object Hotspot {
         "ndc network route remove local $IFACE 192.168.50.0/24; ndc network route remove local $IFACE fe80::/64; " +
         "ndc network interface remove local $IFACE; ifconfig $IFACE 0.0.0.0; ifconfig $IFACE down"
 
-    /** 启动时先跑：上一个进程留下的那段脚本要是还在收拾，等它做完（最多 8 秒）。session 这个文件在就是还没做完。 */
-    internal const val WAIT = "cd $RUN || exit 0; i=0; while [ -e session ] && [ \$i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; exit 0"
+    /** 这次开机的编号。 */
+    private const val BOOT = "/proc/sys/kernel/random/boot_id"
+
+    /**
+     * 启动时先跑：上一个进程留下的那段脚本要是还在收拾，等它做完（最多 8 秒）。session 这个文件在、里面又是这次开机的编号，
+     * 就是还没做完。是上次开机留下的（车机断电、重启，脚本没来得及删）就不等：那段脚本早没了，实测白等过 8 秒。
+     */
+    internal const val WAIT = "cd $RUN || exit 0; B=$(cat $BOOT); i=0; " +
+        "while [ \"$(cat session 2>/dev/null)\" = \"\$B\" ] && [ \$i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; exit 0"
 
     /** 等完 session 还在：那段脚本没了（被杀了），替它收拾。 */
     internal const val STALE = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; rm -f session"
@@ -93,7 +100,7 @@ object Hotspot {
         "ip6tables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT"
 
     /** 起 DHCP，它退出以后接着收拾。整段放到后台，root 通道马上返回。 */
-    internal const val SERVE = "cd $RUN || exit 1; touch session; ( $DHCP $IFACE $ADDRESS $FIRST $POOL $LEASE_SECONDS dhcp.sock; $DOWN; " +
+    internal const val SERVE = "cd $RUN || exit 1; cat $BOOT > session; ( $DHCP $IFACE $ADDRESS $FIRST $POOL $LEASE_SECONDS dhcp.sock; $DOWN; " +
         "rm -f session ) > /dev/null 2>&1 &"
 
     /** 起到一半不成的时候用。 */
@@ -187,6 +194,7 @@ object Hotspot {
             state = "+${ssid()}，信道 ${channel(band5)}"
             dhcpState = "+已就绪"
             Logs.core("热点已起来：${ssid()}，信道 ${channel(band5)}，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
+            Bluetooth.hotspotUp()
         } else {
             state = "-$problem"
             dhcpState = "-热点没起来"
@@ -259,7 +267,8 @@ object Hotspot {
         sb.append("interface=").append(iface).append('\n')
         sb.append("driver=nl80211\n")
         sb.append("ssid=").append(ssid).append('\n')
-        sb.append("country_code=CN\nieee80211d=1\n")
+        // 不写 country_code：芯片固件里已经是中国区（系统 Wi-Fi 设的）。写了的话 hostapd 会等驱动回一条
+        // 「信道表更新了」，这个驱动不回，白等 5 秒才开始广播（实测 5.5 秒 → 0.7 秒）
         if (band5) {
             sb.append("hw_mode=a\nchannel=149\nieee80211n=1\nht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]\n")
         } else {

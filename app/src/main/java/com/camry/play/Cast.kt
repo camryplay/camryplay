@@ -123,9 +123,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         WIDTH_MM[Prefs[Prefs.UI_SIZE].coerceIn(0, 2)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota", Opus.ready, Audio.outputRate(),
     )
 
-    /** CarPlay 主屏上回车机的那个图标：把应用图标画成 192 像素的 PNG。 */
+    /** CarPlay 主屏上回车机的那个图标：把矢量画的标志画成 192 像素的 PNG。 */
     private fun renderIcon(): ByteArray? {
-        val d = app.getDrawable(R.drawable.ic_app) ?: return null
+        val d = app.getDrawable(R.drawable.ic_toyota) ?: return null
         val bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
         d.setBounds(0, 0, 192, 192)
         d.draw(Canvas(bmp))

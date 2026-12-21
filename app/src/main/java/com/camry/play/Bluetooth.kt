@@ -384,6 +384,8 @@ internal object Bluetooth : IBinder.DeathRecipient {
 
     /** 发起串口连接。发起了返回 null，没发起返回原因。 */
     private fun dialNow(): String? {
+        // 热点没起来就把名称密码发给手机，手机找不到热点，要过好几秒才再找
+        if (!Hotspot.up) return "热点还没起来"
         val dev = number(HANDSFREE_DEVICE)
         if (dev <= 0) return "手机的蓝牙还没连上车机"
         if (command(DEVICE_TYPE, dev) != APPLE) return "连着的不是 iPhone"
@@ -461,6 +463,11 @@ internal object Bluetooth : IBinder.DeathRecipient {
             }
             dial(true)
         }
+    }
+
+    /** 热点起来了：手机要是早就在等，现在去连。哪条线程都能调。 */
+    fun hotspotUp() {
+        bt?.post { if (near > 0 && Prefs.on(Prefs.AUTO_CONNECT)) dial(false) }
     }
 
     /** 手机已经连上 Wi-Fi、iAP2 改走投屏隧道了：蓝牙串口用完了，断开它。哪条线程都能调。 */

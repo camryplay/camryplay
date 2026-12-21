@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- CarPlay 主屏上回车机的图标：红底白标。三个椭圆环，各是「外椭圆 + 内椭圆」按奇偶填充。圆角由手机自己裁。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="192dp"
+    android:height="192dp"
+    android:viewportWidth="192"
+    android:viewportHeight="192">
+    <path
+        android:fillColor="#EB0A1E"
+        android:pathData="M0,0h192v192h-192z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M32,96a64,42 0,1 0,128,0a64,42 0,1 0,-128,0zM40.5,96a55.5,35.5 0,1 0,111,0a55.5,35.5 0,1 0,-111,0z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M43,78.5a53,24.5 0,1 0,106,0a53,24.5 0,1 0,-106,0zM55,76a41,15 0,1 0,82,0a41,15 0,1 0,-82,0z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M76.5,99.5a19.5,38.5 0,1 0,39,0a19.5,38.5 0,1 0,-39,0zM84.5,97a11.5,30 0,1 0,23,0a11.5,30 0,1 0,-23,0z" />
+</vector>
