@@ -159,6 +159,7 @@ object Hotspot {
                 dhcpState = "-已停"
                 Logs.warn("系统重开了 Wi-Fi，热点跟着重起")
                 link?.close()   // DHCP 程序随之退出，那段 root 脚本把剩下的收掉
+                Share.sync(app)
             }
             if (now == WifiManager.WIFI_STATE_ENABLED) {
                 if (!up) bring(app)
@@ -195,6 +196,7 @@ object Hotspot {
             dhcpState = "+已就绪"
             Logs.core("热点已起来：${ssid()}，信道 ${channel(band5)}，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
             Bluetooth.hotspotUp()
+            Share.sync(app)
         } else {
             state = "-$problem"
             dhcpState = "-热点没起来"

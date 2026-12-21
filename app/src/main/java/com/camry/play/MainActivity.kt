@@ -78,7 +78,7 @@ class MainActivity : Activity() {
             Prefs.DEBUG -> {
                 Logs.verbose = Prefs.on(Prefs.DEBUG)
                 Logs.core(if (Logs.verbose) "调试模式已打开，开始记录全部日志" else "调试模式已关闭")
-                shareChanged()
+                Share.sync(this)
                 if (page == LOG_PAGE) show(page)
             }
         }
@@ -181,15 +181,6 @@ class MainActivity : Activity() {
     private fun topBarHeight(): Int {
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (id != 0) resources.getDimensionPixelSize(id) else 0
-    }
-
-    /** 手机端网页只在调试模式开着、热点也起来了的时候开。 */
-    private fun shareChanged() {
-        if (Prefs.on(Prefs.DEBUG) && Hotspot.up) {
-            Share.start(applicationContext, java.net.InetAddress.getByName(Hotspot.ADDRESS))
-        } else {
-            Share.stop()
-        }
     }
 
     // ---------------------------------------------------------------- 应用界面

@@ -3,6 +3,8 @@ package com.camry.play
 import android.content.Context
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -23,7 +25,16 @@ object Share {
     /** 实际监听的端口。 */
     val port: Int get() = server?.localPort ?: 0
 
+    /**
+     * 该开就开、该关就关：手机端网页只在调试模式开着、热点也起来了的时候开。
+     * 调试开关变了、热点起来或停了的时候调，哪条线程都行。
+     */
+    fun sync(context: Context) {
+        if (Prefs.on(Prefs.DEBUG) && Hotspot.up) start(context.applicationContext, InetAddress.getByName(Hotspot.ADDRESS)) else stop()
+    }
+
     /** 在 [address] 上开始服务。[port] 为 0 时由系统挑一个（测试用）。 */
+    @Synchronized
     fun start(context: Context, address: InetAddress, port: Int = PORT) {
         if (server != null) return
         val page = context.assets.open("share.html").use { it.readBytes() }
@@ -38,6 +49,7 @@ object Share {
         Logs.core("手机端网页已开：${address.hostAddress}:${s.localPort}")
     }
 
+    @Synchronized
     fun stop() {
         val s = server ?: return
         server = null
@@ -74,7 +86,7 @@ object Share {
             }
             "/shot" -> {
                 val png = screenshot()
-                if (png == null) send(out, "503 Service Unavailable", "text/plain; charset=utf-8", "root 通道还没有接上".toByteArray())
+                if (png == null) send(out, "503 Service Unavailable", "text/plain; charset=utf-8", "车机没有截出图来".toByteArray())
                 else send(out, "200 OK", "image/png", png)
             }
             else -> send(out, "404 Not Found", "text/plain; charset=utf-8", "没有这个地址".toByteArray())
@@ -127,6 +139,33 @@ object Share {
             "\",\"core\":" + Logs.core.seq + ",\"all\":" + Logs.all.seq + "}"
     }
 
-    /** 截一张车机画面（PNG）。要走 root 通道跑 screencap，现在还没有接上。 */
-    private fun screenshot(): ByteArray? = null
+    private const val RUN = "/data/data/" + BuildConfig.APPLICATION_ID + "/files/run"
+
+    /** 截图：系统的 screencap 要 root 才截得到；存进 app 自己的运行目录，放开读。 */
+    private const val SHOT = "cd $RUN || exit 1; rm -f shot.png; /system/bin/screencap -p shot.png > /dev/null 2>&1 && chmod 644 shot.png"
+
+    /** 截一张车机画面（PNG）。图读出来就删，不留在盘上。只在 share 线程上调（要等 root 通道，一两秒）。 */
+    private fun screenshot(): ByteArray? {
+        val f = File(RUN, "shot.png")
+        try {
+            Root.run(SHOT)?.let {
+                Logs.warn("截图没成功：$it")
+                return null
+            }
+            val d = f.readBytes()
+            // 这台车机的 screencap 有时会在图前面多写几行字：从 PNG 的开头算起
+            var i = 0
+            while (i + 8 <= d.size && !(d[i] == 0x89.toByte() && d[i + 1] == 'P'.code.toByte() && d[i + 2] == 'N'.code.toByte() && d[i + 3] == 'G'.code.toByte())) i++
+            if (i + 8 > d.size) {
+                Logs.warn("截图没成功：截出来的不是图（${d.size} 字节）")
+                return null
+            }
+            return if (i == 0) d else d.copyOfRange(i, d.size)
+        } catch (e: IOException) {
+            Logs.warn("截图没成功：读不到图，${e.message}")
+            return null
+        } finally {
+            f.delete()
+        }
+    }
 }
