@@ -1,14 +1,36 @@
 package com.camry.play
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import java.io.File
+import java.io.IOException
 import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** DHCP 发出的一条租约：手机拿到了哪个地址。 */
 class Lease(val ip: String, val mac: String, val host: String)
 
 /**
- * CarPlay 用的 Wi-Fi 热点：不走系统热点，自己起 hostapd 和自己的 DHCP。
- * 这里是不依赖车机的部分：地址规划、热点名和密码、hostapd 配置、DHCP 事件的解析。
- * 真正去起进程要走 root 通道，还没有接上。
+ * CarPlay 用的 Wi-Fi 热点：不走系统热点，用车机自带的 hostapd 加自己的 DHCP。
+ *
+ * 系统 Wi-Fi 开着不动，网卡驱动和 wlan0 都不碰：在同一块 Wi-Fi 芯片上另建一块虚拟网卡（bcm1），热点跑在它上面。
+ * （试过关掉系统 Wi-Fi、自己装驱动拿 wlan0：和系统抢同一个驱动，车机整机重启过两次。）
+ *
+ * 起来的顺序：建网卡 → hostapd → 配地址、登记路由、防火墙放行 → DHCP。
+ * 退出不用我们管：DHCP 程序握着一条连到 app 的连接，app 一没（退出、崩溃、被杀）它就退出；
+ * 起它的那一小段 root 脚本接着把 hostapd 停掉、防火墙规则和路由撤掉、网卡停用，然后自己结束。
+ *
+ * 那块虚拟网卡建了就不删，停用后留着下次接着用，重启或系统重开 Wi-Fi 时它自己消失。这块芯片的固件有两件事
+ * 一做就死（之后约 100 秒系统才发现并重开 Wi-Fi）：删虚拟网卡；已经有一块时再建一块。所以这两件都不做。
+ *
+ * 要 root 的命令都是下面写死的常量。热点名和密码只进 app 自己目录里的配置文件，不进命令。
  */
 object Hotspot {
     /** 车机在热点上的地址。手机端网页的二维码按它生成，改了要重新生成。 */
@@ -17,9 +39,201 @@ object Hotspot {
     const val POOL = 8
     const val LEASE_SECONDS = 43200
 
+    /** 热点用的虚拟网卡。系统里本来没有，是我们建出来的。 */
+    private const val IFACE = "bcm1"
+    private const val NET = "/sys/class/net"
+
+    // 运行时的文件都在 app 自己的目录里；DHCP 程序随安装包解在 lib 下
+    private const val RUN = "/data/data/" + BuildConfig.APPLICATION_ID + "/files/run"
+    private const val DHCP = "/data/data/" + BuildConfig.APPLICATION_ID + "/lib/libdhcp.so"
+
+    /**
+     * 收拾。在 [RUN] 里跑。hostapd 先确认那个进程号确实是它，停了以后等它真的退出（最多 2 秒）；
+     * 然后撤掉防火墙放行、路由、地址，把网卡停用（不删，见上）。
+     */
+    private const val DOWN = "P=$(cat ap/hostapd.pid 2>/dev/null); [ -n \"\$P\" ] && grep -q hostapd /proc/\$P/cmdline 2>/dev/null && " +
+        "{ kill \$P; i=0; while [ -e /proc/\$P ] && [ \$i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; }; rm -f ap/hostapd.pid; " +
+        "iptables -w -D CARNET_IN -i $IFACE -j ACCEPT; iptables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
+        "ip6tables -w -D CARNET_IN -i $IFACE -j ACCEPT; ip6tables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
+        "ndc network route remove local $IFACE 192.168.50.0/24; ndc network route remove local $IFACE fe80::/64; " +
+        "ndc network interface remove local $IFACE; ifconfig $IFACE 0.0.0.0; ifconfig $IFACE down"
+
+    /** 启动时先跑：上一个进程留下的那段脚本要是还在收拾，等它做完（最多 8 秒）。session 这个文件在就是还没做完。 */
+    internal const val WAIT = "cd $RUN || exit 0; i=0; while [ -e session ] && [ \$i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; exit 0"
+
+    /** 等完 session 还在：那段脚本没了（被杀了），替它收拾。 */
+    internal const val STALE = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; rm -f session"
+
+    /**
+     * 建热点用的网卡：用博通的 wl 在 wlan0 那块芯片上建一个 AP 网卡（出来叫 wl0.几），改名 bcm1。
+     * 已经有了（上次留下的 bcm1，或者建了还没改名的）就接着用，绝不再建第二块。
+     * 地址用 wlan0 的地址改掉第一段（02 开头是「本地自定」的地址），每台车机不一样，也不会和 wlan0 撞。
+     * 要系统 Wi-Fi 开着（wlan0 在）才建得出来。
+     */
+    internal const val IFACE_UP = "[ -e $NET/wlan0 ] || exit 1; if [ ! -e $NET/$IFACE ]; then N=; for f in $NET/wl0.*; do [ -e \$f ] && N=\${f##*/}; done; " +
+        "if [ -z \"\$N\" ]; then /system/bin/wl -i wlan0 interface_create ap > /dev/null 2>&1; " +
+        "i=0; while [ -z \"\$N\" ] && [ \$i -lt 20 ]; do sleep 0.1; i=$((i+1)); for f in $NET/wl0.*; do [ -e \$f ] && N=\${f##*/}; done; done; fi; " +
+        "[ -n \"\$N\" ] || exit 1; ip link set \$N down; ip link set \$N name $IFACE || exit 1; fi; " +
+        "ifconfig $IFACE down; M=$(cat $NET/wlan0/address); ip link set $IFACE address 02:\${M#*:}; [ -e $NET/$IFACE ]"
+
+    /**
+     * hostapd 自己转到后台。它一启动就把自己降成 wifi 用户，读不了 app 的私有文件，所以先把配置抄进一个
+     * 只有 wifi 用户能进的子目录（还在 app 自己的目录里，别的应用读不到密码）。它的输出进系统日志，不进文件。
+     */
+    internal const val HOSTAPD = "cd $RUN && mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
+        "/system/bin/hw/hostapd -B -P $RUN/ap/hostapd.pid $RUN/ap/hostapd.conf > /dev/null 2>&1"
+
+    /**
+     * 配地址；在系统的路由里把这块网卡登记成本地网络，不然回给手机的包会被送去 4G；
+     * 车机的防火墙默认全拦，在它的两条链上放行这块网卡（v4、v6 各一套）。
+     */
+    internal const val ADDRESS_UP = "ifconfig $IFACE $ADDRESS netmask 255.255.255.0 up && ndc network interface add local $IFACE && " +
+        "ndc network route add local $IFACE 192.168.50.0/24 && ndc network route add local $IFACE fe80::/64 && " +
+        "iptables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && iptables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT && " +
+        "ip6tables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT"
+
+    /** 起 DHCP，它退出以后接着收拾。整段放到后台，root 通道马上返回。 */
+    internal const val SERVE = "cd $RUN || exit 1; touch session; ( $DHCP $IFACE $ADDRESS $FIRST $POOL $LEASE_SECONDS dhcp.sock; $DOWN; " +
+        "rm -f session ) > /dev/null 2>&1 &"
+
+    /** 起到一半不成的时候用。 */
+    internal const val STOP = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; true"
+
     /** 热点是否已经起来。 */
     @Volatile
     var up = false
+        private set
+
+    /** 调试页那两行。第一个字符是状态，见 [Probe]。 */
+    @Volatile
+    var state = "?还没起"
+        private set
+
+    @Volatile
+    var dhcpState = "?还没起"
+        private set
+
+    /** 和 DHCP 程序之间的那条连接。只在 hotspot 线程上动。 */
+    private var link: DhcpLink? = null
+
+    /** 起热点要碰的外面的东西。测试里换成假的。 */
+    internal interface Outside {
+        fun root(cmd: String): String?
+
+        /** 开始等 DHCP 程序连上来。 */
+        @Throws(IOException::class)
+        fun listen(socket: File)
+
+        /** DHCP 程序连上来了没有，最多等 3 秒。 */
+        fun joined(): Boolean
+
+        fun hangUp()
+    }
+
+    /**
+     * app 启动时在主线程调一次。
+     *
+     * 热点跟着系统 Wi-Fi 走：它开好了就起热点。它被关掉、或者自己出故障重来一遍的时候，驱动会重装，我们的网卡跟着没掉
+     * （hostapd 和 DHCP 程序还活着，但已经是空壳）：这时把热点收掉，等它再开好，热点也跟着再起。
+     * 这些通知都在 hotspot 这条线程上收，一件做完再收下一件。
+     * 系统 Wi-Fi 没开的话替它开一次：这台车机平时就是开着的（原厂在开机约 3 分钟时自己开），我们只是可能比它早一步。
+     */
+    fun start(context: Context) {
+        val app = context.applicationContext
+        val wifi = app.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val handler = Handler(HandlerThread("hotspot").apply { start() }.looper)
+        var asked = false
+        val follow = Runnable {
+            // 看现在的状态，不看通知里带的：排着队的通知可能已经过时
+            val now = wifi.wifiState
+            if (up && !File("$NET/$IFACE").exists()) {
+                up = false
+                state = "-已停"
+                dhcpState = "-已停"
+                Logs.warn("系统重开了 Wi-Fi，热点跟着重起")
+                link?.close()   // DHCP 程序随之退出，那段 root 脚本把剩下的收掉
+            }
+            if (now == WifiManager.WIFI_STATE_ENABLED) {
+                if (!up) bring(app)
+            } else if (now == WifiManager.WIFI_STATE_DISABLED && !asked) {
+                asked = true
+                Logs.core("系统 Wi-Fi 没开，先把它打开")
+                wifi.setWifiEnabled(true)
+            }
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) = follow.run()
+        }
+        // 这条通知系统会留一份最近的，注册时补发；一份都没有（还没发过）就自己先看一眼
+        if (app.registerReceiver(receiver, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION), null, handler) == null) handler.post(follow)
+    }
+
+    private fun bring(app: Context) {
+        val t = SystemClock.uptimeMillis()
+        val band5 = Prefs[Prefs.BAND] == 0
+        val problem = bring(File(app.filesDir, "run"), hostapdConf(IFACE, ssid(), passphrase(), band5), object : Outside {
+            override fun root(cmd: String) = Root.run(cmd)
+            override fun listen(socket: File) {
+                link = DhcpLink(socket, { Logs.core("手机已入网：${it.ip} ${it.host}") }, ::dhcpGone).also { it.open() }
+            }
+
+            override fun joined() = link?.ready?.await(3, TimeUnit.SECONDS) == true
+            override fun hangUp() {
+                link?.close()
+            }
+        })
+        if (problem == null) {
+            up = true
+            state = "+${ssid()}，信道 ${channel(band5)}"
+            dhcpState = "+已就绪"
+            Logs.core("热点已起来：${ssid()}，信道 ${channel(band5)}，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
+        } else {
+            state = "-$problem"
+            dhcpState = "-热点没起来"
+            Logs.warn("热点起不来：$problem")
+        }
+    }
+
+    /** 调试页用。hostapd 转到后台以后才真正开始广播，所以这里再看一眼网卡是不是真的通了。 */
+    fun check(): String = try {
+        if (up && File("/sys/class/net/$IFACE/operstate").readText().trim() != "up") "-网卡没有在广播" else state
+    } catch (e: IOException) {
+        "-网卡没了"
+    }
+
+    /** DHCP 程序退出了：这时那段 root 脚本正在把热点收掉。 */
+    private fun dhcpGone() {
+        if (!up) return
+        up = false
+        state = "-已停"
+        dhcpState = "-DHCP 程序退出了"
+        Logs.warn("DHCP 程序退出了，热点已停")
+    }
+
+    /** 起热点的步骤。null 是起来了，否则是原因。 */
+    internal fun bring(dir: File, conf: String, o: Outside): String? {
+        o.root(WAIT)?.let { return "root 通道用不了：$it" }
+        if (File(dir, "session").exists()) o.root(STALE)
+        try {
+            dir.mkdirs()
+            dir.setExecutable(true, false)   // hostapd（wifi 用户）要穿过这一层进它自己的子目录
+            File(dir, "hostapd.conf").writeText(conf)
+            o.listen(File(dir, "dhcp.sock"))
+        } catch (e: IOException) {
+            o.hangUp()
+            return "写不了运行目录：${e.message}"
+        }
+        val problem = if (o.root(IFACE_UP) != null) "建不出热点用的网卡"
+        else if (o.root(HOSTAPD) != null) "hostapd 起不来"
+        else if (o.root(ADDRESS_UP) != null) "网卡配不上地址"
+        else if (o.root(SERVE) != null) "DHCP 起不来"
+        else if (!o.joined()) "DHCP 程序没有连上来"
+        else return null
+        // 没起成：把已经做了的收掉。DHCP 那段脚本要是已经起了，挂断以后它自己会收拾，再跑一遍 STOP 也无妨
+        o.hangUp()
+        o.root(STOP)
+        return problem
+    }
 
     /** 热点名。同一台车机一直是同一个，手机才会记住。 */
     fun ssid(): String = Prefs.text("ssid") { "Toyota-" + random(4, "0123456789ABCDEF") }
@@ -37,17 +251,13 @@ object Hotspot {
     /** 5 GHz 用 149 信道，2.4 GHz 用 6 信道。 */
     fun channel(band5: Boolean): Int = if (band5) 149 else 6
 
-    /**
-     * hostapd 的配置。[dir] 是 app 自己目录下放控制 socket 的地方。
-     * WPA2-CCMP，最多两台设备。接口名和 802.11ac 能不能开要实机确认。
-     */
-    fun hostapdConf(iface: String, dir: String, ssid: String, passphrase: String, band5: Boolean): String {
+    /** hostapd 的配置：WPA2-CCMP，最多两台设备。不开控制接口，用不着。 */
+    fun hostapdConf(iface: String, ssid: String, passphrase: String, band5: Boolean): String {
         require(passphrase.length in 8..63 && ssid.isNotEmpty() && ssid.length <= 32)
-        require((ssid + passphrase + iface + dir).none { it == '\n' || it == '\r' })
+        require((ssid + passphrase + iface).none { it == '\n' || it == '\r' })
         val sb = StringBuilder(512)
         sb.append("interface=").append(iface).append('\n')
         sb.append("driver=nl80211\n")
-        sb.append("ctrl_interface=").append(dir).append('\n')
         sb.append("ssid=").append(ssid).append('\n')
         sb.append("country_code=CN\nieee80211d=1\n")
         if (band5) {
@@ -79,7 +289,10 @@ object Hotspot {
  * DHCP 程序启动后先连上来，之后每发出一个地址就写一行；
  * 我们这头一关（或者 app 进程没了），它那头马上收到挂断，自己退出，所以不会留在外面。
  */
-class DhcpLink(private val path: java.io.File, private val onLease: (Lease) -> Unit) {
+class DhcpLink(private val path: File, private val onLease: (Lease) -> Unit, private val onGone: () -> Unit) {
+    /** DHCP 程序连上来了。 */
+    val ready = CountDownLatch(1)
+
     private var server: android.net.LocalServerSocket? = null
     private var holder: android.net.LocalSocket? = null
 
@@ -102,18 +315,16 @@ class DhcpLink(private val path: java.io.File, private val onLease: (Lease) -> U
         try {
             val c = srv.accept()
             peer = c
-            Logs.core("DHCP 已就绪")
+            ready.countDown()
             val r = java.io.BufferedReader(java.io.InputStreamReader(c.inputStream), 256)
             while (true) {
                 val line = r.readLine() ?: break
-                val lease = Hotspot.parseLease(line) ?: continue
-                Logs.core("手机已入网：${lease.ip} ${lease.host}")
-                onLease(lease)
+                onLease(Hotspot.parseLease(line) ?: continue)
             }
-        } catch (e: java.io.IOException) {
+        } catch (e: IOException) {
             // 我们自己关的，或者 DHCP 程序退出了
         }
-        if (server != null) Logs.warn("DHCP 程序退出了")
+        if (server != null) onGone()
     }
 
     /** 关掉连接：DHCP 程序随之退出。 */
@@ -121,10 +332,13 @@ class DhcpLink(private val path: java.io.File, private val onLease: (Lease) -> U
         val srv = server ?: return
         server = null
         try {
+            // 先两头都停掉再关：读的那条线程正卡在读上，光 close 不会真的断开，DHCP 程序那头收不到挂断
+            peer?.shutdownInput()
+            peer?.shutdownOutput()
             peer?.close()
             srv.close()
             holder?.close()
-        } catch (e: java.io.IOException) {
+        } catch (e: IOException) {
         }
         peer = null
         holder = null

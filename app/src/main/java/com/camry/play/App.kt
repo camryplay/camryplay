@@ -14,5 +14,6 @@ class App : Application() {
         Car.start(this)
         Chip.start(this)
         Cast.start(this)
+        Hotspot.start(this)
     }
 }

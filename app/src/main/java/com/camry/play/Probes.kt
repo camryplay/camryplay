@@ -13,8 +13,8 @@ object Probes {
     val all = arrayOf(
         Probe("Root 通道") { Root.check() },
         Probe("蓝牙") { if (service("jp.pioneer.ceam.Blueforce.manage")) "+服务在线" else "-找不到蓝牙服务" },
-        Probe("热点") { LATER },
-        Probe("DHCP") { LATER },
+        Probe("热点") { Hotspot.check() },
+        Probe("DHCP") { Hotspot.dhcpState },
         Probe("鉴权") { Chip.check() },
         Probe("加解密") {
             // 一行放不下完整的原因：界面只显示冒号前面的，完整的进日志

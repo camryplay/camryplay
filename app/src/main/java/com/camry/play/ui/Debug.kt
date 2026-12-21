@@ -79,6 +79,20 @@ private fun statusTab(a: MainActivity): View {
             body.post { if (body.isAttachedToWindow) show(clockNow()) }
         }, "probe").start()
     }
+    foot.add(a.btn("打开 adb", R.drawable.ic_usb) {
+        summary.text = "正在打开 adb"
+        summary.setTextColor(c.mu)
+        Thread({
+            val problem = com.camry.play.Root.adb()
+            if (problem == null) com.camry.play.Logs.core("已把 USB 口切到 adb") else com.camry.play.Logs.warn("adb 没打开：$problem")
+            body.post {
+                if (!body.isAttachedToWindow) return@post
+                summary.text = if (problem == null) "adb 已打开" else "adb 没打开：$problem"
+                summary.setTextColor(if (problem == null) c.ok else c.bad)
+            }
+        }, "adb").start()
+    }, WRAP, 64)
+    foot.add(View(a), 12, 1)
     foot.add(a.btn("重新检测", R.drawable.ic_pulse) {
         Car.retry(a)
         test()

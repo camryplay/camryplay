@@ -227,19 +227,14 @@ class CarTest {
         val undo = Undo(store, "boot-a")
         assertTrue(undo.pending().isEmpty())
         assertTrue(undo.note(Undo.I2C, 0b110_110_000))       // 原来是 660
-        assertTrue(undo.note(Undo.WIFI, 1))
         // 进程被杀后重新起来：这次开机改的都还在，命令是按那个数填出来的
-        var steps = Undo(store, "boot-a").pending()
-        assertEquals(listOf("i2c" to "chmod 660 /dev/i2c-1", "wifi" to null), steps.map { it.what to it.command })
+        assertEquals(listOf("i2c" to "chmod 660 /dev/i2c-1"), Undo(store, "boot-a").pending().map { it.what to it.command })
         undo.done(Undo.I2C)
-        assertEquals(listOf("wifi"), undo.pending().map { it.what })
-        // 重启过了：设备节点是新建的，不用管，记录擦掉；系统 Wi-Fi 的开关还要还原
-        undo.note(Undo.I2C, 0b110_110_000)
-        steps = Undo(store, "boot-b").pending()
-        assertEquals(listOf("wifi"), steps.map { it.what })
-        assertFalse(store.contains("i2c"))
-        undo.done(Undo.WIFI)
         assertTrue(undo.pending().isEmpty())
+        // 重启过了：设备节点是新建的，不用管，记录擦掉
+        undo.note(Undo.I2C, 0b110_110_000)
+        assertTrue(Undo(store, "boot-b").pending().isEmpty())
+        assertFalse(store.contains("i2c"))
         // 记录里的数不像一个权限：不拿它去拼命令
         store.edit().putInt("i2c", 99999).putString("i2c_boot", "boot-a").commit()
         assertTrue(undo.pending().isEmpty())

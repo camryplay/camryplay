@@ -6,8 +6,6 @@ import android.system.ErrnoException
 import android.system.Os
 import com.camry.play.carplay.I2c
 import com.camry.play.carplay.Mfi
-import java.io.File
-import java.io.IOException
 
 /**
  * 车机自带的苹果鉴权芯片。整个 app 共用这一个。
@@ -22,7 +20,6 @@ internal object Chip {
     val mfi = Mfi(I2c)
     private const val ALLOW = "chmod 666 /dev/i2c-1"
     private lateinit var app: Context
-    private var undo: Undo? = null
 
     /** app 启动时在主线程调一次。 */
     fun start(context: Context) {
@@ -51,10 +48,7 @@ internal object Chip {
 
     /** 打开节点。null 是打开了，否则是原因。 */
     @Synchronized
-    private fun open(): String? {
-        val journal = undo ?: Undo(app.getSharedPreferences("undo", Context.MODE_PRIVATE), bootId()).also { undo = it }
-        return open(journal, ::mode, Root::run) { I2c.open() }
-    }
+    private fun open(): String? = open(Undo.of(app), ::mode, Root::run) { I2c.open() }
 
     /**
      * 打开节点的步骤，顺序不能乱：先把上次没改回去的改回去；自己打得开就不动权限；
@@ -75,7 +69,6 @@ internal object Chip {
     /** 把记着的节点权限改回去。改不回去的留着记录，下次再改。 */
     private fun settle(undo: Undo, root: (String) -> String?) {
         for (step in undo.pending()) {
-            if (step.what != Undo.I2C || step.command == null) continue
             val problem = root(step.command)
             if (problem == null) undo.done(step.what) else Logs.warn("鉴权芯片节点的权限没改回去：$problem")
         }
@@ -86,12 +79,5 @@ internal object Chip {
         Os.stat(I2c.PATH).st_mode and 511
     } catch (e: ErrnoException) {
         -1
-    }
-
-    /** 这一次开机的编号。读不到就都当成同一次：最多是重启后多改一次本来就对的权限。 */
-    private fun bootId(): String = try {
-        File("/proc/sys/kernel/random/boot_id").readText().trim()
-    } catch (e: IOException) {
-        ""
     }
 }

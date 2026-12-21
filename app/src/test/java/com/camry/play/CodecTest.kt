@@ -112,12 +112,12 @@ class CodecTest {
 
     @Test
     fun hotspotConfigAndLeaseLines() {
-        val conf = Hotspot.hostapdConf("wlan0", "/data/data/x/files/ap", "Toyota-1A2B", "abcdefgh23456789", true)
+        val conf = Hotspot.hostapdConf("wlan0", "Toyota-1A2B", "abcdefgh23456789", true)
         assertTrue(conf.contains("\nssid=Toyota-1A2B\n") && conf.contains("\nchannel=149\n") && conf.contains("\nwpa_passphrase=abcdefgh23456789\n"))
         assertTrue(conf.contains("rsn_pairwise=CCMP") && !conf.contains("TKIP"))
-        assertTrue(Hotspot.hostapdConf("wlan0", "/d", "s", "12345678", false).contains("\nhw_mode=g\nchannel=6\n"))
+        assertTrue(Hotspot.hostapdConf("wlan0", "s", "12345678", false).contains("\nhw_mode=g\nchannel=6\n"))
         try {
-            Hotspot.hostapdConf("wlan0", "/d", "a\nwpa=0", "12345678", true)   // 不能让热点名里带进别的配置行
+            Hotspot.hostapdConf("wlan0", "a\nwpa=0", "12345678", true)   // 不能让热点名里带进别的配置行
             fail("应该拒绝")
         } catch (e: IllegalArgumentException) {
         }

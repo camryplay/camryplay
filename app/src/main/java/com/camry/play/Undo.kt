@@ -1,7 +1,10 @@
 package com.camry.play
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.SharedPreferences
+import java.io.File
+import java.io.IOException
 
 /**
  * 记下「改过、还没改回去」的系统状态，保证最后能改回去。
@@ -14,10 +17,10 @@ import android.content.SharedPreferences
  */
 @SuppressLint("ApplySharedPref")   // 记录必须先落盘，才能去改
 class Undo(private val store: SharedPreferences, private val boot: String) {
-    /** 一项还原。[command] 是要用 root 跑的命令；null 表示不用 root，调用方按 [what] 自己做。 */
-    class Step(val what: String, val command: String?)
+    /** 一项还原。[command] 是要用 root 跑的命令。 */
+    class Step(val what: String, val command: String)
 
-    /** 记一笔。[value] 的含义看是哪一项：[I2C] 是节点原来的权限，[WIFI] 固定给 1。写盘失败返回 false，这时不要去改。 */
+    /** 记一笔。[value] 的含义看是哪一项：[I2C] 是节点原来的权限。写盘失败返回 false，这时不要去改。 */
     fun note(what: String, value: Int): Boolean = store.edit().putInt(what, value).putString(what + BOOT, boot).commit()
 
     fun done(what: String) {
@@ -26,24 +29,32 @@ class Undo(private val store: SharedPreferences, private val boot: String) {
 
     /** 还没还原的，按该做的顺序。 */
     fun pending(): List<Step> {
-        val out = ArrayList<Step>(2)
+        val out = ArrayList<Step>(1)
         // 设备节点每次开机都是新建的：不是这次开机改的就不用管了，把记录擦掉
         if (store.contains(I2C)) {
             val mode = store.getInt(I2C, -1)
             if (store.getString(I2C + BOOT, null) != boot || mode !in 0..511) done(I2C)
             else out.add(Step(I2C, "chmod " + Integer.toOctalString(mode) + " /dev/i2c-1"))
         }
-        // 系统 Wi-Fi 的开关重启后还在，所以不看是哪次开机
-        if (store.getInt(WIFI, 0) == 1) out.add(Step(WIFI, null))
         return out
     }
 
     companion object {
         /** 鉴权芯片的设备节点：用之前放开了权限。 */
         const val I2C = "i2c"
-
-        /** 系统 Wi-Fi：起热点之前把它关了，原来是开着的。 */
-        const val WIFI = "wifi"
         private const val BOOT = "_boot"
+        private var shared: Undo? = null
+
+        /** 整个 app 共用的那一本。 */
+        @Synchronized
+        fun of(context: Context): Undo =
+            shared ?: Undo(context.getSharedPreferences("undo", Context.MODE_PRIVATE), bootId()).also { shared = it }
+
+        /** 这一次开机的编号。读不到就都当成同一次：最多是重启后多改一次本来就对的权限。 */
+        private fun bootId(): String = try {
+            File("/proc/sys/kernel/random/boot_id").readText().trim()
+        } catch (e: IOException) {
+            ""
+        }
     }
 }
