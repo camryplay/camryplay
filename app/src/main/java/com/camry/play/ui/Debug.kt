@@ -120,17 +120,16 @@ private fun hudTab(a: MainActivity): View {
     right.line()
     val fields = right.add(a.label("", 18, c.mu), MATCH, WRAP, mt = 18)
     fields.typeface = android.graphics.Typeface.MONOSPACE
-    fields.maxLines = 4
+    fields.maxLines = 3
     fields.setLineSpacing(a.dp(8).toFloat(), 1f)
 
     fun sent(error: String?, cleared: Boolean) {
-        val exit = if (turn == Car.ROUNDABOUT) 1 else 0
         if (!cleared) {
             pv.visibility = View.VISIBLE
             pIcon.setImageResource(TURN_ICONS[turn])
             pDist.text = distance.toString()
             pText.text = Car.TURNS[turn] + " · " + ROADS[road]
-            fields.text = "转向      ${Car.TURNS[turn]}\n距离      $distance\n路名      ${ROADS[road]}\n环岛出口  $exit"
+            fields.text = "转向      ${Car.TURNS[turn]}\n距离      $distance\n路名      ${ROADS[road]}"
         }
         val what = if (cleared) "清除" else "发送"
         result.text = if (error == null) "${what}成功 · ${clockNow()}" else "${what}失败：$error"
@@ -183,7 +182,7 @@ private fun hudTab(a: MainActivity): View {
     val acts = a.row(10)
     acts.add(a.btn("发送到 HUD", 0, Btn.PRI) {
         // 结果过一会儿才回来（发送在车辆侧自己的线程上做），回来时页面可能已经换走了
-        Car.sendTurn(Car.MANEUVERS[turn], distance, ROADS[road], if (turn == Car.ROUNDABOUT) 1 else 0) { if (right.isAttachedToWindow) sent(it, false) }
+        Car.sendTurn(Car.MANEUVERS[turn], distance, ROADS[road]) { if (right.isAttachedToWindow) sent(it, false) }
     }, 0, 68, 1f)
     acts.add(a.btn("清除") { Car.clearTurn { if (right.isAttachedToWindow) sent(it, true) } }, WRAP, 68).setPadding(a.dp(32), 0, a.dp(32), 0)
     left.add(acts, MATCH, WRAP, mt = 24)

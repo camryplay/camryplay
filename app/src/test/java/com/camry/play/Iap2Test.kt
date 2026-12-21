@@ -498,7 +498,6 @@ class Iap2Test {
         p.say(0x5201, "00 05 00 01 01  00 08 00 0A 00 00 01 5E  00 06 00 0D 00 00  00 09 00 13 4D 61 70 73 00")
         assertTrue(p.s.routeActive)
         assertEquals(2, p.s.maneuver); assertEquals(350, p.s.distance); assertEquals("中山路", p.s.road)
-        assertFalse(Iap2Session.isRoundabout(p.s.maneuver))
         // 只更新距离
         p.say(0x5201, "00 08 00 0A 00 00 00 78")
         assertEquals(2, p.s.maneuver); assertEquals(120, p.s.distance)
@@ -508,8 +507,6 @@ class Iap2Test {
         // 到 1 号：环岛，第 3 个出口
         p.say(0x5201, "00 06 00 0D 00 01  00 08 00 0A 00 00 02 58")
         assertEquals(30, p.s.maneuver); assertEquals("人民路", p.s.road); assertEquals(600, p.s.distance)
-        assertTrue(Iap2Session.isRoundabout(30)); assertEquals(3, Iap2Session.roundaboutExit(30))
-        assertTrue(Iap2Session.isRoundabout(6)); assertEquals(1, Iap2Session.roundaboutExit(6))   // 没说第几个出口：给 1，不能给 0
         // 当前动作的内容后到：到了就通知
         val before = p.routes
         p.say(0x5201, "00 06 00 0D 00 02")

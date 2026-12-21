@@ -1,29 +1,31 @@
 package com.camry.play
 
-import com.camry.play.carplay.Iap2Session
-
 /**
  * 手机给的导航动作 → 仪表认的图标编号。
  *
  * 仪表有两套编号，跟车机当前选的地图走：选高德时用高德的图标号加 1000，选腾讯时用腾讯的编号。
- * 两套都没有的动作（轮渡、换高速）按直行画。国内靠右行驶：掉头按左掉头，下匝道、靠右按右前方。
- * 环岛在两套里都只有一个「进环岛」的图，第几个出口靠另外带的出口序号，见 [exit]。
+ * 只用实车上画对了的那些编号。两套都没有的动作（不转、轮渡、上下匝道、换高速）按直行画。
+ * 国内靠右行驶：掉头按左掉头。靠左靠右在腾讯那套里有专门的岔路图标，高德那套按左前右前画。
+ *
+ * 环岛：仪表只有一种画法（环岛标记加直行箭头），所以进环岛、出环岛、第几个出口都发同一个编号，
+ * 高德那套是 1012，腾讯那套是 51，出口序号那一栏不填。
+ * 高德的 1011、腾讯的 5 名字上是「进环岛」，实车上只画普通箭头，不用。
  */
 object Turns {
     // 下标是手机的动作编号（0–53）。
     private val AMAP = byteArrayOf(
-        9, 2, 3, 9, 8, 9, 11, 12, 5, 9,             // 0 不转 1 左 2 右 3 直行 4 掉头 5 沿路 6 进环岛 7 出环岛 8 下匝道 9 上匝道
-        15, 9, 15, 4, 5, 9, 9, 9, 8, 11,            // 10 到终点 11 出发 12 到达 13 靠左 14 靠右 15–17 轮渡 18 出发掉头 19 环岛掉头
+        9, 2, 3, 9, 8, 9, 12, 12, 9, 9,             // 0 不转 1 左 2 右 3 直行 4 掉头 5 沿路 6 进环岛 7 出环岛 8 下匝道 9 上匝道
+        15, 9, 15, 4, 5, 9, 9, 9, 8, 8,             // 10 到终点 11 出发 12 到达 13 靠左 14 靠右 15–17 轮渡 18 出发掉头 19 环岛掉头
         2, 3, 4, 5, 15, 15, 8, 15,                  // 20/21 路尽头左右 22/23 高速出口左右 24/25 到达在左右 26 掉头 27 到达
-        11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11, 11,   // 28–46 环岛第 n 个出口
+        12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12,   // 28–46 环岛第 n 个出口
         6, 7, 4, 5, 9, 4, 5,                        // 47/48 左后右后 49/50 左前右前 51 换高速 52/53 换高速靠左靠右
     )
     private val TENCENT = byteArrayOf(
-        1, 2, 3, 1, 4, 1, 5, 5, 20, 6,
-        60, 1, 60, 10, 20, 1, 1, 1, 4, 5,
+        1, 2, 3, 1, 4, 1, 51, 51, 1, 1,
+        60, 1, 60, 18, 28, 1, 1, 1, 4, 4,
         2, 3, 10, 20, 60, 60, 4, 60,
-        5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
-        30, 40, 10, 20, 1, 10, 20,
+        51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51,
+        30, 40, 10, 20, 1, 18, 28,
     )
 
     /** 发给仪表的图标编号。[amap] 是车机当前选的地图是不是高德。不认识的动作返回「无效」（高德 1000，腾讯 0），仪表不画。 */
@@ -32,13 +34,7 @@ object Turns {
         return if (amap) 1000 + (if (known) AMAP[maneuver].toInt() else 0) else if (known) TENCENT[maneuver].toInt() else 0
     }
 
-    /** 清除时发的编号。 */
-    fun none(amap: Boolean): Int = if (amap) 1000 else 0
-
     fun known(maneuver: Int): Boolean = maneuver in AMAP.indices
-
-    /** 环岛的出口序号，不是环岛是 0。是环岛就一定不是 0：给 0 的话 HUD 只画普通箭头。 */
-    fun exit(maneuver: Int): Int = if (Iap2Session.isRoundabout(maneuver)) Iap2Session.roundaboutExit(maneuver) else 0
 }
 
 /**
@@ -51,7 +47,7 @@ object Turns {
  */
 class HudFeed(private val out: Out) {
     interface Out {
-        fun turn(maneuver: Int, distance: Int, road: String, exit: Int)
+        fun turn(maneuver: Int, distance: Int, road: String)
         fun clear()
     }
 
@@ -84,7 +80,7 @@ class HudFeed(private val out: Out) {
         sentManeuver = maneuver
         sentDistance = distance
         sentRoad = road
-        out.turn(maneuver, distance, road, Turns.exit(maneuver))
+        out.turn(maneuver, distance, road)
     }
 
     /** 导航结束或者投屏断了。 */

@@ -243,6 +243,10 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         Audio.end()
         main.post {
             Logs.core("投屏结束：$reason")
+            // 仪表上我们写过的曲目清掉；没写过就不碰，免得抹掉车机自己的
+            if (sentTitle.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack("", "", "", null)
+            sentTitle = ""
+            sentArtist = ""
             if (Session.state == Session.CONNECTING) {
                 Session.fail("投屏连接断了", reason, SystemClock.uptimeMillis())
             } else {

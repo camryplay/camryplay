@@ -124,24 +124,32 @@ class CarTest {
 
         // ---- 仪表
         assertEquals("+已接上，地图是高德", Car.meterState)
-        assertNull(result { Car.sendTurn(1, 350, "人民路", 0, it) })
-        assertEquals(listOf("navi state=1 guide=2 dir=1002 exit=0 dist=350 type=1 road=人民路"), seen())
-        // 车机选的是腾讯地图：换成腾讯的编号和类型。环岛带出口
+        assertNull(result { Car.sendTurn(1, 350, "人民路", it) })
+        assertEquals(listOf("navi state=1 guide=2 dir=1002 exit=0 dist=350 type=1 road=人民路 arrive=-1 draw=2 head=0.0"), seen())
+        // 高德的环岛：进、出、第几个出口一律 1012，出口序号不填
+        assertNull(result { Car.sendTurn(30, 200, "环岛路", it) })
+        assertNull(result { Car.sendTurn(7, 90, "环岛路", it) })
+        assertEquals(listOf("navi state=1 guide=2 dir=1012 exit=0 dist=200 type=1 road=环岛路 arrive=-1 draw=2 head=0.0",
+            "navi state=1 guide=2 dir=1012 exit=0 dist=90 type=1 road=环岛路 arrive=-1 draw=2 head=0.0"), seen())
+        // 车机选的是腾讯地图：换成腾讯的编号和类型。环岛一律 51
         SettingServerController.mapType = 0
-        assertNull(result { Car.sendTurn(6, 120, "环岛路", 1, it) })
+        assertNull(result { Car.sendTurn(6, 120, "环岛路", it) })
+        assertNull(result { Car.sendTurn(7, 80, "环岛路", it) })
         assertNull(result { Car.clearTurn(it) })
-        assertEquals(listOf("navi state=1 guide=2 dir=5 exit=1 dist=120 type=2 road=环岛路", "navi state=2 guide=0 dir=0 exit=0 dist=-1 type=2 road="), seen())
+        assertEquals(listOf("navi state=1 guide=2 dir=51 exit=0 dist=120 type=2 road=环岛路 arrive=-1 draw=2 head=0.0",
+            "navi state=1 guide=2 dir=51 exit=0 dist=80 type=2 road=环岛路 arrive=-1 draw=2 head=0.0",
+            "navi state=2 guide=0 dir=0 exit=0 dist=0 type=2 road= arrive=-1 draw=0 head=0.0"), seen())
         SettingServerController.mapType = 1
         assertNull(result { Car.clearTurn(it) })
-        assertEquals(listOf("navi state=2 guide=0 dir=1000 exit=0 dist=-1 type=1 road="), seen())
+        assertEquals(listOf("navi state=2 guide=0 dir=0 exit=0 dist=0 type=1 road= arrive=-1 draw=0 head=0.0"), seen())
         // 仪表不收：把原因带回来
         MeterServiceController.accept = false
-        assertEquals("仪表没有接收", result { Car.sendTurn(2, 100, "", 0, it) })
+        assertEquals("仪表没有接收", result { Car.sendTurn(2, 100, "", it) })
         MeterServiceController.accept = true
         seen()
-        // 曲目：先切到给爱趣听留的音源，再发文字
+        // 曲目：只写爱趣听那一条的文字，不切车机的音源
         assertNull(result { Car.sendTrack("海边的周末", "木吉他合集", "夏日公路", it) })
-        assertEquals(listOf("source 8", "track CarPlay|0|海边的周末|木吉他合集|夏日公路"), seen())
+        assertEquals(listOf("track 海边的周末|木吉他合集|夏日公路"), seen())
 
         // ---- 昼夜：跟车灯。回调带的值不用（故意给反的），以重新读到的为准
         assertEquals("+跟车灯", Car.nightState)

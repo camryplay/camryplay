@@ -61,12 +61,6 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         private const val ROUTE_DISPLAY = 42
         private const val WPA2 = 2
         const val SOURCE_VERSION = "950.7.1"
-
-        /** 进环岛、出环岛、环岛掉头，以及「环岛第 n 个出口」（28–46）。 */
-        fun isRoundabout(maneuver: Int) = maneuver == 6 || maneuver == 7 || maneuver == 19 || maneuver in 28..46
-
-        /** 环岛出口序号；手机没给具体出口时是 1（HUD 要非 0 才画环岛）。 */
-        fun roundaboutExit(maneuver: Int) = if (maneuver in 28..46) maneuver - 27 else 1
     }
 
     private val link = Iap2Link(this, cfg.tunnel)

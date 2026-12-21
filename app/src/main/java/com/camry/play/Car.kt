@@ -46,7 +46,6 @@ object Car : HudFeed.Out {
     /** 调试页能发的几种转向，和它们对应的手机动作编号。 */
     val TURNS = arrayOf("左转", "右转", "直行", "掉头", "环岛", "到达")
     val MANEUVERS = intArrayOf(1, 2, 3, 4, 6, 12)
-    const val ROUNDABOUT = 4
 
     /** 四项各自的状态，给调试页看：第一个字符 + 正常、- 异常、? 还没接上，后面是说明。 */
     @Volatile var meterState = "?未接入"; private set
@@ -191,14 +190,13 @@ object Car : HudFeed.Out {
     // ---------------------------------------------------------------- 发到仪表、HUD
 
     /**
-     * 把一个转向显示到 HUD 和仪表。[maneuver] 是手机的动作编号，[exit] 是环岛出口（不是环岛给 0）。
-     * 环岛必须带非 0 的出口序号，否则 HUD 只画普通箭头。
+     * 把一个转向显示到 HUD 和仪表。[maneuver] 是手机的动作编号；图标编号按车机当前选的地图换算。
      * 哪个线程都能调；[done] 在主线程上被叫到，成功给 null，失败给原因。
      */
-    fun sendTurn(maneuver: Int, distance: Int, road: String, exit: Int, done: ((String?) -> Unit)?) {
+    fun sendTurn(maneuver: Int, distance: Int, road: String, done: ((String?) -> Unit)?) {
         onCar(done) { p ->
             val amap = p.amap()
-            if (p.turn(amap, Turns.code(maneuver, amap), distance, road, exit)) null else "仪表没有接收"
+            if (p.turn(amap, Turns.code(maneuver, amap), distance, road)) null else "仪表没有接收"
         }
     }
 
@@ -206,7 +204,7 @@ object Car : HudFeed.Out {
         onCar(done) { p -> if (p.clear(p.amap())) null else "仪表没有接收" }
     }
 
-    /** 把曲目显示到仪表。 */
+    /** 把曲目显示到仪表。三个都给空串是清掉。 */
     fun sendTrack(title: String, artist: String, album: String, done: ((String?) -> Unit)?) {
         onCar(done) { p -> if (p.track(title, artist, album)) null else "仪表没有接收" }
     }
@@ -229,7 +227,7 @@ object Car : HudFeed.Out {
     }
 
     // 导航时的转向（HudFeed 调，每秒最多一次）：失败的原因变了才记日志
-    override fun turn(maneuver: Int, distance: Int, road: String, exit: Int) = sendTurn(maneuver, distance, road, exit, ::turnResult)
+    override fun turn(maneuver: Int, distance: Int, road: String) = sendTurn(maneuver, distance, road, ::turnResult)
 
     override fun clear() = clearTurn(::turnResult)
 

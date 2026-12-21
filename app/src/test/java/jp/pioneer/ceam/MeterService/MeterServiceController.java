@@ -11,18 +11,13 @@ public class MeterServiceController {
 
     public static MeterServiceController getInstance() { return it; }
 
-    public boolean setSourceType(int sourceType) {
-        synchronized (seen) { seen.add("source " + sourceType); }
-        return accept;
-    }
-
     public boolean setAudioIQTInfo(MeterAudioIQTInfo i) {
-        synchronized (seen) { seen.add("track " + i.source + "|" + i.num + "|" + i.name + "|" + i.artist + "|" + i.album); }
+        synchronized (seen) { seen.add("track " + i.name + "|" + i.artist + "|" + i.album); }
         return accept;
     }
 
     public boolean setNaviInfo(MeterNaviInfo i) {
-        synchronized (seen) { seen.add("navi state=" + i.naviState + " guide=" + i.guideState + " dir=" + i.dir + " exit=" + i.exit + " dist=" + i.distance + " type=" + i.type + " road=" + i.road); }
+        synchronized (seen) { seen.add("navi state=" + i.naviState + " guide=" + i.guideState + " dir=" + i.dir + " exit=" + i.exit + " dist=" + i.distance + " type=" + i.type + " road=" + i.road + " arrive=" + i.arrive + " draw=" + i.drawing + " head=" + i.heading); }
         return accept;
     }
 }

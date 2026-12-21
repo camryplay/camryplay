@@ -56,38 +56,45 @@ final class Pioneer {
         return setting.getMapType() != 0;
     }
 
-    /** 显示一个转向。[code] 是 [Turns#code] 给的编号，[exit] 是环岛出口（不是环岛给 0）。 */
-    boolean turn(boolean amap, int code, int distance, String road, int exit) {
-        navi.setNaviState(1);                 // 在导航
-        navi.setGuideState(2);                // 逐个路口提示
-        navi.setGuideDir(code);
-        navi.setRoundAboutNum(exit);
-        navi.setNextRdDistance(distance);     // 米
+    /** 显示一个转向。[code] 是 [Turns#code] 给的图标编号。各栏的填法是实车上显示对了的那一组。 */
+    boolean turn(boolean amap, int code, int distance, String road) {
         navi.setNaviInfoType(amap ? 1 : 2);
+        navi.setNaviState(1);                 // 在导航
+        navi.setArriveEventType(-1);
+        navi.setMapDrawingMode(2);            // 车头朝上
+        navi.setGuideState(2);                // 逐个路口提示
+        navi.setVehicleDir(0f);
+        navi.setGuideDir(code);
+        navi.setRoundAboutNum(0);             // 环岛靠图标编号认，这一栏不填
         navi.setNextRdName(road);
+        navi.setNextRdDistance(distance);     // 米
         return meter.setNaviInfo(navi);
     }
 
     /** 收回转向提示。 */
     boolean clear(boolean amap) {
-        navi.setNaviState(2);                 // 不在导航
-        navi.setGuideState(0);
-        navi.setGuideDir(Turns.INSTANCE.none(amap));
-        navi.setRoundAboutNum(0);
-        navi.setNextRdDistance(-1);
         navi.setNaviInfoType(amap ? 1 : 2);
+        navi.setNaviState(2);                 // 不在导航
+        navi.setArriveEventType(-1);
+        navi.setMapDrawingMode(0);
+        navi.setGuideState(0);
+        navi.setVehicleDir(0f);
+        navi.setGuideDir(0);
+        navi.setRoundAboutNum(0);
         navi.setNextRdName("");
+        navi.setNextRdDistance(0);
         return meter.setNaviInfo(navi);
     }
 
-    /** 曲目显示到仪表：走车机给爱趣听留的那个音源（8）。仪表只显示文字。 */
+    /**
+     * 曲目写到仪表里爱趣听的那一条，只有文字。三个都给空串是清掉。
+     * 不切车机的音源：仪表显示哪一条跟着车机当前的音源走。
+     */
     boolean track(String title, String artist, String album) {
-        track.setSourceName("CarPlay");
-        track.setTrackNum(0);
         track.setTrackName(title);
         track.setArtistName(artist);
         track.setAlbumName(album);
-        return meter.setSourceType(8) && meter.setAudioIQTInfo(track);
+        return meter.setAudioIQTInfo(track);
     }
 
     // ---------------------------------------------------------------- 昼夜
