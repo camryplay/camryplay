@@ -8,16 +8,23 @@
     <path
         android:fillColor="#EB0A1E"
         android:pathData="M0,0h192v192h-192z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M32,96a64,42 0,1 0,128,0a64,42 0,1 0,-128,0zM40.5,96a55.5,35.5 0,1 0,111,0a55.5,35.5 0,1 0,-111,0z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M43,78.5a53,24.5 0,1 0,106,0a53,24.5 0,1 0,-106,0zM55,76a41,15 0,1 0,82,0a41,15 0,1 0,-82,0z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M76.5,99.5a19.5,38.5 0,1 0,39,0a19.5,38.5 0,1 0,-39,0zM84.5,97a11.5,30 0,1 0,23,0a11.5,30 0,1 0,-23,0z" />
+    <!-- 标志照 192 的画布画的，宽占三分之二；整体放大到宽占 84% -->
+    <group
+        android:pivotX="96"
+        android:pivotY="96"
+        android:scaleX="1.26"
+        android:scaleY="1.26">
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M32,96a64,42 0,1 0,128,0a64,42 0,1 0,-128,0zM40.5,96a55.5,35.5 0,1 0,111,0a55.5,35.5 0,1 0,-111,0z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M43,78.5a53,24.5 0,1 0,106,0a53,24.5 0,1 0,-106,0zM55,76a41,15 0,1 0,82,0a41,15 0,1 0,-82,0z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M76.5,99.5a19.5,38.5 0,1 0,39,0a19.5,38.5 0,1 0,-39,0zM84.5,97a11.5,30 0,1 0,23,0a11.5,30 0,1 0,-23,0z" />
+    </group>
 </vector>
