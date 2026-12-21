@@ -23,6 +23,9 @@ class Undo(private val store: SharedPreferences, private val boot: String) {
     /** 记一笔。[value] 的含义看是哪一项：[I2C] 是节点原来的权限。写盘失败返回 false，这时不要去改。 */
     fun note(what: String, value: Int): Boolean = store.edit().putInt(what, value).putString(what + BOOT, boot).commit()
 
+    /** 记着的那个数，没记是 -1。 */
+    fun noted(what: String): Int = store.getInt(what, -1)
+
     fun done(what: String) {
         store.edit().remove(what).remove(what + BOOT).commit()
     }
@@ -42,6 +45,11 @@ class Undo(private val store: SharedPreferences, private val boot: String) {
     companion object {
         /** 鉴权芯片的设备节点：用之前放开了权限。 */
         const val I2C = "i2c"
+        /**
+         * 蓝牙里某台手机「要用哪些服务」的设定：连串口前给它加了串口那一位。记的是「手机号 × 256 + 原来的设定」。
+         * 这一项存在车机的蓝牙数据库里，重启也还在，所以不看是不是这次开机改的；还原由 [Bluetooth] 自己发，不走 root 命令。
+         */
+        const val PROFILES = "profiles"
         private const val BOOT = "_boot"
         private var shared: Undo? = null
 

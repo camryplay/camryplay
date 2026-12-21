@@ -142,6 +142,14 @@ val dhcpBin = tasks.register<NativeBin>("dhcpBin") {
     out.set(layout.buildDirectory.dir("nativeBin/dhcp"))
 }
 
+val btregBin = tasks.register<NativeBin>("btregBin") {
+    source.from("src/main/jni/btreg.c")
+    clang.set(ndkBin.map { it.resolve("clang").path })
+    binName.set("btreg")
+    shared.set(false)
+    out.set(layout.buildDirectory.dir("nativeBin/btreg"))
+}
+
 val camryJni = tasks.register<NativeBin>("camryJni") {
     source.from("src/main/jni/crypto.c", "src/main/jni/i2c.c", "src/main/jni/opus.c")
     clang.set(ndkBin.map { it.resolve("clang").path })
@@ -152,6 +160,7 @@ val camryJni = tasks.register<NativeBin>("camryJni") {
 
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(dhcpBin, NativeBin::out)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(btregBin, NativeBin::out)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(camryJni, NativeBin::out)
 }
 

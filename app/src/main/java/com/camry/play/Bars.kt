@@ -35,6 +35,7 @@ internal object Bars : ServiceConnection {
     internal const val SHAPE = "sssssiiiisisiisiii"
     internal const val AT_PACKAGE = 2
     internal const val AT_BOTTOM = 13
+    internal const val NOT_ON_TOP = "最上面的画面里没有我们的"
 
     @Volatile private var service: IBinder? = null
     /** 我们的画面在车机那里叫什么。找到一次就记住。 */
@@ -78,8 +79,16 @@ internal object Bars : ServiceConnection {
         val s = service ?: return
         val want = if (show) 1 else 0
         try {
-            val problem = set(pkg, want) { code, fill, read -> call(s, code, fill, read) }
+            // 界面刚到前台时，车机那边可能还没把我们的画面换到最上面：等一下再找，最多等一秒半
+            var problem: String? = null
+            for (i in 0 until 6) {
+                problem = set(pkg, want) { code, fill, read -> call(s, code, fill, read) }
+                if (problem != NOT_ON_TOP) break
+                Thread.sleep(300)
+            }
             if (problem == null) shown = want else Logs.warn("底栏的开关没生效：$problem")
+        } catch (e: InterruptedException) {
+            return
         } catch (e: RemoteException) {
             Logs.warn("底栏的开关没生效：画面管理服务没有应答")
         } catch (e: RuntimeException) {
@@ -101,7 +110,7 @@ internal object Bars : ServiceConnection {
                 id = t
                 break
             }
-            id ?: return "最上面的画面里没有我们的"
+            id ?: return NOT_ON_TOP
             mine = id
         } else if (!view(id, text, number, call)) {
             mine = null

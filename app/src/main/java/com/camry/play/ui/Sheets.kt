@@ -73,6 +73,8 @@ fun phonesSheet(a: MainActivity): View {
 }
 
 private fun used(p: Phone): String {
+    if (p.near) return "蓝牙已连接"
+    if (p.lastUsed == 0L) return "已配对"
     val days = (System.currentTimeMillis() - p.lastUsed) / 86400000
     return if (days <= 0) "今天用过" else "$days 天前用过"
 }

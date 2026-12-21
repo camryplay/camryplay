@@ -66,6 +66,7 @@ fun connectPage(a: MainActivity): Page {
                 rValue.text = seconds(Session.total(s.prev))
                 if (!known) right.visibility = View.GONE
                 extra.put(a.label("打开手机蓝牙并靠近车机，会自动连接", 22, c.mu), WRAP, WRAP, mt = 28)
+                bottom.add(a.btn("连接", 0, Btn.PRI) { Link.retry() }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
             }
             Session.CONNECTING -> {
                 rLabel.text = "已用时"

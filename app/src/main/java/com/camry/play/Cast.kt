@@ -135,6 +135,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         return out.toByteArray()
     }
 
+    /** iAP2 会话要用的那一套参数。投屏还没准备好时是 null。 */
+    internal fun iap(tunnel: Boolean): Iap2Session.Config? = identity?.let { iapConfig(it, tunnel) }
+
     private fun iapConfig(id: Identity, tunnel: Boolean): Iap2Session.Config {
         val mac = ByteArray(6)
         val parts = bluetooth.split(':')
@@ -206,7 +209,10 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             "requestUI" -> main.post { onLeave?.run() }
             "duckAudio" -> if (Prefs.on(Prefs.DUCK)) Audio.duck(true)
             "unduckAudio" -> Audio.duck(false)
-            "disableBluetooth" -> Logs.core("手机要求放开蓝牙，改用投屏隧道")
+            "disableBluetooth" -> {
+                Logs.core("手机要求放开蓝牙，改用投屏隧道")
+                Bluetooth.release()
+            }
             else -> Logs.v { "手机命令 $type" }
         }
     }

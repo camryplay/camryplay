@@ -1,7 +1,8 @@
 package com.camry.play
 
 /** 配对过的手机。 */
-class Phone(val name: String, val address: String, val lastUsed: Long)
+/** 一台配对过的手机。[near] 是它现在蓝牙连着车机。 */
+class Phone(val name: String, val address: String, val lastUsed: Long, val near: Boolean = false)
 
 /**
  * 连接的发起、取消和断开，以及配对。只在主线程调用。
@@ -17,21 +18,25 @@ object Link {
     const val CAR_NAME = "Toyota Camry"
 
     fun connect(p: Phone) {
-        Logs.warn("蓝牙还没有接上，不能连接 ${p.name}")
+        Logs.core("连接 ${p.name}")
+        Bluetooth.connect(p.address)
     }
 
     fun retry() {
-        Logs.warn("蓝牙还没有接上，不能重试")
+        Logs.core("重试连接")
+        Bluetooth.connect("")
     }
 
     fun cancel() {
         Logs.core("取消连接")
+        Bluetooth.release()
         Cast.disconnect()
         Session.end()
     }
 
     fun disconnect() {
         Logs.core("手动断开连接")
+        Bluetooth.release()
         Cast.disconnect()
         Session.end()
     }

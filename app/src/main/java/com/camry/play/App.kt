@@ -16,5 +16,6 @@ class App : Application() {
         Chip.start(this)
         Cast.start(this)
         Hotspot.start(this)
+        Bluetooth.start(this)
     }
 }

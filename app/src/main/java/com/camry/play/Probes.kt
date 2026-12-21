@@ -12,7 +12,7 @@ object Probes {
 
     val all = arrayOf(
         Probe("Root 通道") { Root.check() },
-        Probe("蓝牙") { if (service("jp.pioneer.ceam.Blueforce.manage")) "+服务在线" else "-找不到蓝牙服务" },
+        Probe("蓝牙") { Bluetooth.state },
         Probe("热点") { Hotspot.check() },
         Probe("DHCP") { Hotspot.dhcpState },
         Probe("鉴权") { Chip.check() },
@@ -25,13 +25,6 @@ object Probes {
         Probe("仪表服务") { Car.meterState },
         Probe("方控") { Car.keyState },
     )
-
-    /** 系统里有没有这个名字的 binder 服务。 */
-    private fun service(name: String): Boolean = try {
-        Class.forName("android.os.ServiceManager").getMethod("checkService", String::class.java).invoke(null, name) != null
-    } catch (e: Throwable) {
-        false
-    }
 
     /** 全部重测一遍。在后台线程调用。 */
     fun run() {
