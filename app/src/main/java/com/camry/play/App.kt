@@ -11,6 +11,7 @@ class App : Application() {
         Logs.verbose = Prefs.on(Prefs.DEBUG)
         Logs.start(File(filesDir, "logs"))
         Logs.core("CamryPlay ${BuildConfig.VERSION_NAME} 启动")
+        Car.night = Prefs.on(Prefs.NIGHT)   // 车机那头还没答复之前，先当作和上次一样
         Car.start(this)
         Chip.start(this)
         Cast.start(this)
