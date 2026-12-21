@@ -102,7 +102,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         // Opus 用不了不影响别的：只是通话和 Siri 的声音会留在手机上
         Opus.load(app.filesDir)?.let { Logs.warn("Opus 用不了：$it") }
         icon = renderIcon()
-        val a = AirPlay(info(), id, this, Probes.chip, ::random, this)
+        val a = AirPlay(info(), id, this, Chip.mfi, ::random, this)
         try {
             a.start(PORT)
         } catch (e: IOException) {
@@ -112,6 +112,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         air = a
         Logs.core("投屏已就绪，端口 $PORT，设备号 ${id.deviceId}")
         Mdns.start(app, a, id, Link.CAR_NAME)
+        // 证书先读出来留着（要半秒多），手机连上来的时候就不用等
+        Chip.warm()
     }
 
     private fun random(n: Int): ByteArray = ByteArray(n).also { rng.nextBytes(it) }
@@ -260,7 +262,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     override fun onTunnelOpen() {
         val id = identity ?: return
         iap?.post {
-            val s = Iap2Session(iapConfig(id, true), Probes.chip, this)
+            val s = Iap2Session(iapConfig(id, true), Chip.mfi, this)
             tunnel = s
             s.start(SystemClock.uptimeMillis())
             arm()

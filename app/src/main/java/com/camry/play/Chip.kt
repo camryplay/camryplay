@@ -1,0 +1,97 @@
+package com.camry.play
+
+import android.content.Context
+import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import com.camry.play.carplay.I2c
+import com.camry.play.carplay.Mfi
+import java.io.File
+import java.io.IOException
+
+/**
+ * 车机自带的苹果鉴权芯片。整个 app 共用这一个。
+ *
+ * 芯片的节点只有 system 和原厂的手机互联组能开。做法是经 root 通道把权限放开、马上打开、马上改回去：
+ * 打开以后手里的句柄不再看节点的权限，所以放开的时间只有几十毫秒，退出时没有东西要还原。
+ * 放开之前先在 [Undo] 里记一笔：这几十毫秒里被杀掉的话，下次启动先改回去。
+ *
+ * 都在后台线程调（要等 root 通道，芯片也慢）。
+ */
+internal object Chip {
+    val mfi = Mfi(I2c)
+    private const val ALLOW = "chmod 666 /dev/i2c-1"
+    private lateinit var app: Context
+    private var undo: Undo? = null
+
+    /** app 启动时在主线程调一次。 */
+    fun start(context: Context) {
+        app = context.applicationContext
+    }
+
+    /** 启动时在后台调：打开节点，把证书先读出来留着，连接的时候就不用等。 */
+    fun warm() {
+        val t = SystemClock.uptimeMillis()
+        val problem = open() ?: if (!mfi.probe()) "芯片没有应答" else if (mfi.certificate() == null) "读不出证书" else null
+        if (problem != null) Logs.warn("鉴权芯片用不了：$problem")
+        else Logs.core("鉴权芯片就绪：地址 0x${Integer.toHexString(mfi.address)}，协议 ${mfi.protocol}，" +
+            "证书 ${mfi.certificate()?.size} 字节，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
+    }
+
+    /** 调试页用：从打开节点到签出一个名，整条路走一遍。 */
+    fun check(): String {
+        open()?.let { return "-$it" }
+        if (!mfi.probe()) return "-芯片没有应答"
+        mfi.certificate() ?: return "-读不出证书"
+        val t = SystemClock.uptimeMillis()
+        val signature = mfi.sign(ByteArray(if (mfi.protocol >= 3) 32 else 20)) ?: return "-签不出名，错误码 ${mfi.error()}"
+        Logs.core("鉴权芯片试签：签名 ${signature.size} 字节，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
+        return "+芯片在线，协议 ${mfi.protocol}"
+    }
+
+    /** 打开节点。null 是打开了，否则是原因。 */
+    @Synchronized
+    private fun open(): String? {
+        val journal = undo ?: Undo(app.getSharedPreferences("undo", Context.MODE_PRIVATE), bootId()).also { undo = it }
+        return open(journal, ::mode, Root::run) { I2c.open() }
+    }
+
+    /**
+     * 打开节点的步骤，顺序不能乱：先把上次没改回去的改回去；自己打得开就不动权限；
+     * 打不开才记一笔、放开、打开，然后不管成没成功都改回去。
+     */
+    fun open(undo: Undo, mode: () -> Int, root: (String) -> String?, open: () -> Boolean): String? {
+        settle(undo, root)
+        if (open()) return null
+        val old = mode()
+        if (old < 0) return "找不到鉴权芯片节点"
+        if (!undo.note(Undo.I2C, old)) return "记不下节点原来的权限"
+        val problem = root(ALLOW)
+        val opened = problem == null && open()
+        settle(undo, root)
+        return if (opened) null else if (problem != null) "放不开节点权限：$problem" else "节点打不开"
+    }
+
+    /** 把记着的节点权限改回去。改不回去的留着记录，下次再改。 */
+    private fun settle(undo: Undo, root: (String) -> String?) {
+        for (step in undo.pending()) {
+            if (step.what != Undo.I2C || step.command == null) continue
+            val problem = root(step.command)
+            if (problem == null) undo.done(step.what) else Logs.warn("鉴权芯片节点的权限没改回去：$problem")
+        }
+    }
+
+    /** 节点现在的权限，没有这个节点是 -1。 */
+    private fun mode(): Int = try {
+        Os.stat(I2c.PATH).st_mode and 511
+    } catch (e: ErrnoException) {
+        -1
+    }
+
+    /** 这一次开机的编号。读不到就都当成同一次：最多是重启后多改一次本来就对的权限。 */
+    private fun bootId(): String = try {
+        File("/proc/sys/kernel/random/boot_id").readText().trim()
+    } catch (e: IOException) {
+        ""
+    }
+}

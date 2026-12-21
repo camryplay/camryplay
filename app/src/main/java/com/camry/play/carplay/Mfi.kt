@@ -126,7 +126,7 @@ class Mfi(private val bus: Bus, private val sleep: (Long) -> Unit = { Thread.sle
 
 /**
  * 车机上鉴权芯片所在的 I2C 总线。节点属于 system 和原厂的手机互联组，普通应用打不开，
- * 要先经 root 通道放开权限，退出时改回去。
+ * 要先经 root 通道放开权限；打开以后权限马上改回去，手里的句柄照样能用。
  */
 object I2c : Mfi.Bus {
     const val PATH = "/dev/i2c-1"

@@ -12,6 +12,7 @@ class App : Application() {
         Logs.start(File(filesDir, "logs"))
         Logs.core("CamryPlay ${BuildConfig.VERSION_NAME} 启动")
         Car.start(this)
+        Chip.start(this)
         Cast.start(this)
     }
 }
