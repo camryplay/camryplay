@@ -18,7 +18,7 @@ object Probes {
     val chip = Mfi(I2c)
 
     val all = arrayOf(
-        Probe("Root 通道") { if (service("pioneer.pfilesdoperator")) "+可用" else "-找不到原厂服务" },
+        Probe("Root 通道") { Root.check() },
         Probe("蓝牙") { if (service("jp.pioneer.ceam.Blueforce.manage")) "+服务在线" else "-找不到蓝牙服务" },
         Probe("热点") { LATER },
         Probe("DHCP") { LATER },
