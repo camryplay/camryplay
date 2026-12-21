@@ -106,9 +106,16 @@ internal object Bluetooth : IBinder.DeathRecipient {
     private const val DEVICE_TYPE = 104
     private const val CONNECT_PROFILE = 100
 
-    /** 「要用的服务」里串口的那几位，和我们加上去的那一位。 */
+    /**
+     * 「要用的服务」里串口的那几位，和我们加上去的那一位。
+     *
+     * 加哪一位有讲究。串口连上以后蓝牙服务会把这几位广播出去，原厂的 connectmanager 收到后按位去调各自的处理对象：
+     * 0x10 那一位的对象在这台车机上是空的，它一调就崩（每次开机第一次连接崩一次，实测）；它崩了以后 vold 手里那条
+     * 连接成了死连接，vold 不会放掉它，从此空转到重启，连带系统日志每小时往盘上写约 1.5 GB。
+     * 0x20、0x40 有处理对象，会牵出原厂的别的功能。0x80 它不认识，只记一行日志就返回，所以用 0x80。
+     */
     private const val SERIAL_BITS = 0xf0
-    private const val SERIAL_BIT = 0x10
+    private const val SERIAL_BIT = 0x80
     private const val APPLE = 1
 
     /**
