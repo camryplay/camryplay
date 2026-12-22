@@ -40,7 +40,6 @@ internal class Pal(private val car: Handler, private val events: Events) : Servi
     @Volatile var night = "?没连上"; private set
     @Volatile var speed = "?没连上"; private set
 
-    private var lastKey = -1
     private var lastDown = -1L
 
     /** 去绑服务。绑不上返回 false（车机上没有这个服务）。 */
@@ -168,21 +167,21 @@ internal class Pal(private val car: Handler, private val events: Events) : Servi
         }
     }
 
-    /** 松开（2）或者点击（4）时算一次。一次按键车机两种都发的话，按下的时间是同一个，只算第一个。 */
+    /**
+     * 上一首、下一首按下（1）就算：实车上这两个键只发按下，没有松开和点击（2026-12-22 的日志，46 次都是）。
+     * 播放暂停没见过实车的事件，还是松开（2）或者点击（4）时算；两种都发的话按下的时间是同一个，只算第一个。
+     */
     private fun onKey(action: Int, key: Int, down: Long) {
-        if (action != 2 && action != 4) return
-        val k = when (key) {
-            8 -> 0
-            9 -> 1
-            5 -> 2
-            else -> return
+        if (key == 8 || key == 9) {
+            if (action == 1) events.key(key - 8)
+            return
         }
+        if (key != 5 || action != 2 && action != 4) return
         synchronized(this) {
-            if (key == lastKey && down == lastDown) return
-            lastKey = key
+            if (down == lastDown) return
             lastDown = down
         }
-        events.key(k)
+        events.key(2)
     }
 
     private val speedListener = object : Binder() {

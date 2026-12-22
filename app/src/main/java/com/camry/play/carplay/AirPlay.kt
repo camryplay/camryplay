@@ -154,11 +154,12 @@ class AirPlay(
         session?.touch(report)
     }
 
-    /** 媒体键按一下：发序号，再发 0。 */
-    fun mediaKey(key: Int) {
-        val s = session ?: return
+    /** 媒体键按一下：发序号，再发 0。没在投屏返回 false。 */
+    fun mediaKey(key: Int): Boolean {
+        val s = session ?: return false
         s.hid(Info.MEDIA, byteArrayOf(key.toByte()))
         s.hid(Info.MEDIA, byteArrayOf(Info.KEY_NONE.toByte()))
+        return true
     }
 
     /** 让手机重发一个关键帧（解码卡住时）。 */

@@ -192,20 +192,24 @@ class CarTest {
         assertEquals(listOf(5, 8, 9), r.readArrayList(null))
         d.recycle(); r.recycle()
 
-        // 按键：按下不算，松开算；同一次按键的「点击」不再算一次；长按、别的键不算
+        // 按键：上一首、下一首按下就算（实车只发按下），之后来的松开、点击、长按不再算；播放暂停松开才算，只算一次
         var pressed = 0
         Car.onKey = Runnable { pressed++ }
         plain.key(1, 9, 1000)
-        plain.key(2, 9, 1000)
         settle("下一首") { Car.key == 1 && pressed == 1 }
+        plain.key(1, 9, 1000)
+        settle("连着按，时间一样也各算一次") { pressed == 2 }
+        plain.key(2, 9, 1000)
         plain.key(4, 9, 1000)
         plain.key(2, 9, 1000, long = true)
         plain.key(2, 3, 1500)
-        plain.key(4, 8, 2000)
+        plain.key(1, 8, 2000)
         settle("上一首") { Car.key == 0 }
+        plain.key(1, 5, 3000)
         plain.key(2, 5, 3000)
+        plain.key(4, 5, 3000)
         settle("播放暂停") { Car.key == 2 }
-        assertEquals(3, pressed)
+        assertEquals(4, pressed)
         assertTrue(Car.keyAt > 0)
         Car.onKey = null
 

@@ -175,8 +175,10 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     /** 方向盘按键：0 上一首、1 下一首、2 播放暂停。 */
     fun mediaKey(key: Int) {
-        if (!Prefs.on(Prefs.WHEEL)) return
-        air?.mediaKey(if (key == 0) Info.KEY_PREVIOUS else if (key == 1) Info.KEY_NEXT else Info.KEY_PLAY_PAUSE)
+        val sent = Prefs.on(Prefs.WHEEL) &&
+            air?.mediaKey(if (key == 0) Info.KEY_PREVIOUS else if (key == 1) Info.KEY_NEXT else Info.KEY_PLAY_PAUSE) == true
+        val name = if (key == 0) "上一首" else if (key == 1) "下一首" else "播放暂停"
+        Logs.core("方向盘按了$name，" + if (sent) "已发给手机" else if (Prefs.on(Prefs.WHEEL)) "没在投屏，没发" else "「方向盘切歌」关着，没发")
     }
 
     fun disconnect() {
