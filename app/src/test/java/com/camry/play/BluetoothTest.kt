@@ -30,6 +30,13 @@ class BluetoothTest {
         var client: IBinder? = null
         var phone = 0                       // 电话那一路连着的手机
         var loaded = library                // 配对表读出来了没有
+        private val lines = ArrayList<Int>()
+
+        /** 电话连接的编号：和手机编号是两套，从 5 往下，谁先被问到谁先拿。 */
+        private fun line(dev: Int): Int {
+            if (dev !in lines) lines.add(dev)
+            return 5 - lines.indexOf(dev)
+        }
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             data.enforceInterface("jp.pioneer.ceam.Blueforce.manage")
@@ -43,19 +50,29 @@ class BluetoothTest {
                 }
                 13 -> if (library) { r.writeInt(0); string(r, "Car MultiMedia") } else r.writeInt(-115)
                 16 -> if (library) { r.writeInt(0); string(r, "02:00:00:00:00:01") } else r.writeInt(-115)
-                27 -> if (phone > 0) { r.writeInt(0); r.writeInt(phone) } else r.writeInt(-108)
+                27 -> if (phone > 0) { r.writeInt(0); r.writeInt(line(phone)) } else r.writeInt(-108)
                 63 -> { calls.add(data.readInt()); r.writeInt(0) }
                 65 -> { r.writeInt(0); r.writeInt(if (data.readInt() == phone) 1 else 0) }
                 74, 75 -> data.readInt().let { if (known(it)) { r.writeInt(0); string(r, "02:00:00:00:00:0${it % 10}") } else r.writeInt(-109) }
+                76 -> data.readInt().let { if (known(it)) { r.writeInt(0); r.writeInt(line(it)) } else r.writeInt(-109) }
                 81 -> data.readInt().let { if (known(it)) { r.writeInt(0); r.writeInt(settings[it]!!) } else r.writeInt(-109) }
                 133 -> {
-                    dials++
-                    r.writeInt(if (settings[phone]!! and 0xf0 != 0) 0 else -109)
+                    // 真服务就是这么挑的：配对表里第一台带串口位的，不看连没连着
+                    val to = settings.keys.firstOrNull { settings[it]!! and 0xf0 != 0 }
+                    if (to != null) { dials++; dialed = to }
+                    r.writeInt(if (to != null) 0 else -109)
                 }
                 134 -> { r.writeInt(0); r.writeInt(0) }
                 157 -> when (data.readInt()) {
                     104 -> r.writeInt(1)
-                    100 -> settings[data.readInt()] = data.readInt()
+                    100 -> {
+                        val dev = data.readInt()
+                        val want = data.readInt()
+                        // 电话和音乐这两样同时只给一台：从别的手机上拿走。设定里有、又没连着的，车机会去连
+                        for (d in settings.keys) if (d != dev) settings[d] = settings[d]!! and (want and 3).inv()
+                        settings[dev] = want
+                        if (want and 3 != 0 && dev != phone) paged.add(dev)
+                    }
                 }
                 else -> r.writeInt(-1)
             }
@@ -89,8 +106,10 @@ class BluetoothTest {
         }
     }
 
-    private val settings = HashMap<Int, Int>()
+    private val settings = LinkedHashMap<Int, Int>()    // 按配对表的顺序
     private var dials = 0
+    private var dialed = 0                      // 车机把串口拨给了哪台
+    private val paged = ArrayList<Int>()        // 改设定招得车机去连的、不在场的手机
     private val calls = ArrayList<Int>()        // 叫车机去连过的手机
     private var daemon: Daemon? = null
     private val undo get() = Undo.of(app).noted(Undo.PROFILES)
@@ -202,7 +221,7 @@ class BluetoothTest {
     @Test
     fun givesUpWaitingAndSaysSo() {
         daemon!!.phoneUp(4)
-        settle(9000)
+        settle(19_000)
         Bluetooth.connect("")
         settle()
         assertEquals("还在等的时候不重复发起", 1, dials)
@@ -236,7 +255,7 @@ class BluetoothTest {
         daemon!!.phoneUp(5)
         assertEquals(1, dials)
         // 我们改它的设定招来的那条：不能再连一遍
-        settle(10_000)
+        settle(20_000)
         daemon!!.tell(0xcf, 5, 0, 0, 1, 1)
         assertEquals(1, dials)
         // 走开再回来，还是这台手机
@@ -346,10 +365,12 @@ class BluetoothTest {
         assertEquals(0, dials)
         Bluetooth.connect("")
         settle()
+        settings[5] = 3
         daemon!!.phoneUp(5)
         assertEquals("串口没断不能改回去", 0x83, settings[4])
-        settle(10_000)
-        assertEquals(3, settings[4])
+        settle(20_000)
+        assertEquals("电话和音乐现在是 5 号在用，不能拿回来", 0, settings[4])
+        assertEquals(3, settings[5])
         assertEquals(-1, undo)
     }
 
@@ -358,9 +379,10 @@ class BluetoothTest {
         settings[4] = 0x83
         Undo.of(app).note(Undo.PROFILES, 4 shl 8 or 3)
         daemon!!.phoneUp(5)
-        assertEquals(3, settings[4])
+        assertEquals(0, settings[4])
         assertEquals(0x83, settings[5])
         assertEquals(5 shl 8 or 3, undo)
+        assertTrue(paged.isEmpty())
     }
 
     @Test
@@ -383,5 +405,105 @@ class BluetoothTest {
         up.loaded = true
         up.phoneUp(5)
         assertEquals("5 号还在、4 号没了", -1, undo)
+    }
+
+    // ---- 车机里配对了两台手机。照 1.000132 那台的日志：4 号连着，5 号不在场，设定里却带着串口位
+
+    @Test
+    fun dialsThePhoneThatIsHereNotTheOneThatIsAway() {
+        settings.clear()
+        settings[5] = 0x80
+        settings[4] = 3
+        daemon!!.phoneUp(4)
+        assertEquals(1, dials)
+        assertEquals(4, dialed)
+        assertEquals(0x83, settings[4])
+        assertEquals(0, settings[5])
+        assertEquals(4 shl 8 or 3, undo)
+        assertTrue("不能去呼叫不在场的那台", paged.isEmpty())
+        daemon!!.tell(0x1f6, 0, -108, 0)
+        assertEquals(3, settings[4])
+        assertEquals(-1, undo)
+        // 再试，连上了：记住的是 4 号
+        press()
+        assertEquals(4, dialed)
+        daemon!!.tell(0x1f6, 0, 0, 0)
+        assertEquals("02:00:00:00:00:04", Prefs.lastPhone)
+    }
+
+    @Test
+    fun clearingTheOtherPhoneLeavesTheOneInUseAlone() {
+        settings.clear()
+        settings[5] = 0x93                      // 最早的版本加的是 0x10
+        settings[4] = 3
+        daemon!!.phoneUp(4)
+        assertEquals(4, dialed)
+        assertEquals("电话和音乐还是 4 号的", 0x83, settings[4])
+        assertEquals(0, settings[5])
+        assertTrue(paged.isEmpty())
+    }
+
+    @Test
+    fun refusesWhenAnotherPhoneHoldsAPortThatIsNotOurs() {
+        settings.clear()
+        settings[5] = 0x20
+        settings[4] = 3
+        daemon!!.phoneUp(4)
+        assertEquals(0, dials)
+        assertEquals("不是我们加的，不动", 0x20, settings[5])
+        assertEquals(3, settings[4])
+        assertEquals(-1, undo)
+        press()
+        assertEquals(0, dials)
+        assertEquals(Session.FAILED, Session.state)
+    }
+
+    @Test
+    fun returnsABitLeftOverOnThePhoneItself() {
+        settings[4] = 0x83
+        daemon!!.phoneUp(4)
+        assertEquals(4, dialed)
+        daemon!!.tell(0x1f6, 0, -108, 0)
+        assertEquals(3, settings[4])
+        assertEquals(-1, undo)
+    }
+
+    @Test
+    fun choosingTheOtherPhoneCallsItInsteadOfUsingTheOneHere() {
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        daemon!!.phoneUp(4)
+        press("02:00:00:00:00:05")
+        assertEquals(listOf(5), calls)
+        assertEquals(0, dials)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
+        assertEquals(5, dialed)
+        assertEquals(0x83, settings[5])
+    }
+
+    /** 手机不应答，车机自己 15 秒多才放弃：这之前不能先报失败，之后能再试。 */
+    @Test
+    fun waitsForTheServicesOwnTimeout() {
+        daemon!!.phoneUp(4)
+        settle(15_500)
+        assertEquals(Session.IDLE, Session.state)
+        daemon!!.tell(0x1f6, 0, -108, 0)
+        assertEquals(Session.FAILED, Session.state)
+        assertEquals(3, settings[4])
+        press()
+        assertEquals(2, dials)
+    }
+
+    @Test
+    fun readsTheResultBelowTheGuardLine() {
+        val dir = File(app.filesDir, "run")
+        fun result(s: String): String? = Bluetooth.register(dir, object : Bluetooth.Outside {
+            override fun service(): IBinder? = null
+            override fun root(cmd: String): String? { File(dir, "btreg.txt").writeText(s); return null }
+        })
+        assertEquals(null, result("guard 补上了\nok 补登记了\n"))
+        assertEquals(null, result("guard 补不上，不认识这一版蓝牙库\nok 早就登记了\n"))
+        assertEquals("蓝牙库还没初始化", result("guard 补上了\nno 蓝牙库还没初始化\n"))
+        assertTrue(result("guard 补上了\n")!!.startsWith("补登记的程序没有跑起来"))
     }
 }

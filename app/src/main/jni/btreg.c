@@ -1,17 +1,18 @@
 /*
- * 让车机的蓝牙服务把「串口回调」补登记上。
+ * 让车机的蓝牙服务把「串口回调」补登记上，顺带补上蓝牙库里一处会让它崩溃的漏洞（[guard]）。
  *
  * 蓝牙服务启动时造了 9 个回调，却只把其中 7 个登记进蓝牙库，串口那个漏了：手机的 iAP2 串口连上以后
  * 蓝牙库知道、服务不知道，数据到不了任何客户端。这里替它补上那一次登记：让服务里一条闲着的线程
  * 调一次蓝牙库自己的登记函数，参数就是服务自己造好的那个回调。
  *
- * - 只动服务内存里的一张表，不写磁盘上任何东西；蓝牙服务重启或车机重启后回到原样。
+ * - 只动服务内存里的一张表和 5 条指令，不写磁盘上任何东西；蓝牙服务重启或车机重启后回到原样。
  * - 先核对：服务里那段登记代码、回调对象、登记函数都得是我们认识的样子，有一样对不上就什么都不动。
  * - 登记过了就什么都不做（不附着），所以可以放心重复跑。
- * - 蓝牙库里的位置按导出的名字现找，不写死；写死的只有服务自己的三个位置。
+ * - 登记用到的位置在蓝牙库里按导出的名字现找；写死的是服务自己的三个位置，和漏洞那 5 条指令的位置。
  *
  * 用法：btreg [look]    以 root 运行。look 只看不动。
- * 输出一行：「ok 说明」或「no 原因」。退出码 0 表示登记在了（刚补的或早就在）。
+ * 最后一行：「ok 说明」或「no 原因」。退出码 0 表示登记在了（刚补的或早就在）。
+ * 这次动了防崩溃、或者补不上，前面多一行「guard 说明」。
  */
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +35,7 @@
 
 #define DAEMON "/system/bin/blueforcemanage"
 #define LIBRARY "/system/lib/libbluep.so"
+#define STACK "/system/lib/libbt_stack.so"
 
 /* 服务里的三个位置（这一版固件）：登记那段代码、放回调总管的变量、串口回调的虚表。 */
 #define SITE 0x1dfd4a
@@ -49,6 +51,27 @@ static const uint8_t KNOWN[88] = {
     0x90, 0x47, 0x28, 0x68, 0x04, 0xf1, 0x34, 0x01, 0xc2, 0x6a, 0x28, 0x46, 0x90, 0x47, 0x28, 0x68, 0x04, 0xf1, 0x3c, 0x01, 0xc2, 0x6a,
     0x28, 0x46, 0x90, 0x47, 0x28, 0x68, 0x04, 0xf1, 0x44, 0x01, 0xc2, 0x6a, 0x28, 0x46, 0x90, 0x47, 0x28, 0x68, 0x04, 0xf1, 0x50, 0x01,
     0xc2, 0x6a, 0x28, 0x46, 0x90, 0x47, 0x28, 0x68, 0x04, 0xf1, 0x60, 0x01, 0xc2, 0x6a, 0x28, 0x46, 0x90, 0x47, 0x00, 0x20, 0x32, 0xe0,
+};
+
+/*
+ * 连手机的串口没连上时，蓝牙库释放完那条连接，接着往刚释放的总表里写一个数（g->0x210 = 255）。
+ * 没有别的串口在用的话总表已经没了（g 是 0），写下去整个蓝牙服务就崩。这里换成先看 g 是不是 0。
+ * 正好还是 5 条：原来取 g 的地址要两条，它离 r4 只有 -0x24，一条就够，省出来的一条用来比较。
+ */
+#define FAULT 0x2795c4
+static const uint32_t FAULTY[5] = {
+    0xe59f30c4, /* ldr r3, [pc, #0xc4]    那里存的是 -0x24 */
+    0xe7943003, /* ldr r3, [r4, r3] */
+    0xe5933000, /* ldr r3, [r3] */
+    0xe3e02000, /* mvn r2, #0 */
+    0xe5c32210, /* strb r2, [r3, #0x210] */
+};
+static const uint32_t GUARDED[5] = {
+    0xe5143024, /* ldr r3, [r4, #-0x24] */
+    0xe5933000, /* ldr r3, [r3] */
+    0xe3530000, /* cmp r3, #0 */
+    0xe3e02000, /* mvn r2, #0 */
+    0x15c32210, /* strbne r2, [r3, #0x210] */
 };
 
 static int mem = -1;
@@ -100,6 +123,22 @@ static uint32_t mapped_at(pid_t pid, const char *file) {
     }
     fclose(f);
     return at;
+}
+
+/*
+ * 补上面那处漏洞。返回要说的话，没有要说的（早就补过了）是 NULL。
+ * 不用叫停服务：那 5 条只在一次串口连接刚失败时跑一下，而这时还没有人去连；一次写完，也不跨页。
+ */
+static const char *guard(pid_t pid, int look) {
+    uint32_t at = mapped_at(pid, STACK), now[5];
+    if (!at) return "补不上，找不到那个蓝牙库";
+    at += FAULT;
+    if (!peek(at, now, sizeof now)) return "补不上，读不到那段代码";
+    if (!memcmp(now, GUARDED, sizeof now)) return NULL;
+    if (memcmp(now, FAULTY, sizeof now)) return "补不上，不认识这一版蓝牙库";
+    if (look) return "还没补";
+    if (pwrite64(mem, GUARDED, sizeof GUARDED, at) != sizeof GUARDED) return "补不上，写不进去";
+    return peek(at, now, sizeof now) && !memcmp(now, GUARDED, sizeof now) ? "补上了" : "写了，但读回来不对";
 }
 
 /* 在动态库文件里按导出的名字找地址（相对库的装载位置）。找不到给 0。 */
@@ -240,11 +279,14 @@ int main(int argc, char **argv) {
     if (!daemon || !library) return say(2, "no", "看不到蓝牙服务的内存布局");
     char path[64];
     snprintf(path, sizeof path, "/proc/%d/mem", pid);
-    mem = open(path, O_RDONLY | O_CLOEXEC);
+    mem = open(path, O_RDWR | O_CLOEXEC);
     if (mem < 0) return say(2, "no", "读不了蓝牙服务的内存");
 
     uint8_t site[sizeof KNOWN];
     if (!peek(daemon + SITE, site, sizeof site) || memcmp(site, KNOWN, sizeof site)) return say(3, "no", "不认识这一版蓝牙服务");
+
+    const char *g = guard(pid, look);
+    if (g) say(0, "guard", g);
 
     int fd = open(LIBRARY, O_RDONLY | O_CLOEXEC);
     struct stat st;
