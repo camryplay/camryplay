@@ -299,7 +299,7 @@ fun quickSheet(a: MainActivity): View {
     }
     item(l, "外观", a.choice(Prefs.APPEARANCE, arrayOf("自动", "白天", "黑夜"), 92), true)
     item(l, "HUD 转向提示", a.toggle(Prefs.HUD), false)
-    item(r, "界面大小", a.choice(Prefs.UI_SIZE, arrayOf("小", "中", "大"), 92), true)
+    item(r, "界面大小", a.choice(Prefs.UI_SIZE, SIZES, 80), true)
     item(r, "方向盘切歌", a.toggle(Prefs.WHEEL), false)
     cols.add(l, 0, WRAP, 1f)
     cols.add(r, 0, WRAP, 1f)

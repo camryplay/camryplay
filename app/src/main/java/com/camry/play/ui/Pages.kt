@@ -125,7 +125,7 @@ private val TITLES = arrayOf("未连接", "连接中", "已连接", "连接失�
 // ---------------------------------------------------------------- 设置
 
 private val LOOKS = arrayOf("自动", "白天", "黑夜")
-private val SIZES = arrayOf("小", "中", "大")
+internal val SIZES = arrayOf("小", "中", "大", "超大")
 
 fun commonPage(a: MainActivity): Page = Page(a.col().apply {
     setting("外观", "自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true)
