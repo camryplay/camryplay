@@ -58,8 +58,8 @@ class Playout(private val rate: Int, val target: Int) {
             if (want >= 2 || want <= -2) steps = want
         } else if (want == 0) {
             steps = 0
-        } else {
-            steps = want
+        } else if (want * steps < 0 || want * want > steps * steps) {
+            steps = want                    // 只往大了调，不跟着往回减：不然在两档的边界上一秒跳好几次
         }
         speed = rate + rate * steps / 2000
         return 0

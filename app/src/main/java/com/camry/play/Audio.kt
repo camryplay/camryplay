@@ -9,6 +9,7 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.os.Process
 import android.os.SystemClock
 import com.camry.play.carplay.AirPlay
 import com.camry.play.carplay.Info
@@ -195,8 +196,8 @@ object Audio {
             val mask = if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
             val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
             if (min <= 0) throw IllegalStateException("系统不支持 $rate Hz")
-            // 垫底：音乐 150 毫秒，提示音 80 毫秒，通话和语音 60 毫秒（要跟手，垫少一点）
-            val cushion = rate * (if (talk) 60 else if (music) 150 else 80) / 1000
+            // 垫底：音乐 300 毫秒，提示音 80 毫秒，通话和语音 60 毫秒（要跟手，垫少一点）
+            val cushion = rate * (if (talk) 60 else if (music) 300 else 80) / 1000
             frameBytes = channels * 2
             // 缓冲的容量是垫底的三倍：垫底上面留出两倍的余量给一下子涌过来的包
             track = AudioTrack(
@@ -254,6 +255,8 @@ object Audio {
             val head = track.playbackHeadPosition.toLong() and 0xffffffffL
             if (!wide && head > 0) {
                 wide = true
+                // 这一路的包都在自己的线程上来：别让它给界面和日志让路
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
                 track.setBufferSizeInFrames(track.bufferCapacityInFrames)
             }
             var pad = playout.before(head, track.underrunCount)

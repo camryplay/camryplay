@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
+import com.camry.play.carplay.Iap2Session
+import com.camry.play.carplay.Identity
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -51,7 +53,8 @@ class BluetoothTest {
                 13 -> if (library) { r.writeInt(0); string(r, "Car MultiMedia") } else r.writeInt(-115)
                 16 -> if (library) { r.writeInt(0); string(r, "02:00:00:00:00:01") } else r.writeInt(-115)
                 27 -> if (phone > 0) { r.writeInt(0); r.writeInt(line(phone)) } else r.writeInt(-108)
-                63 -> { calls.add(data.readInt()); r.writeInt(0) }
+                63 -> { calls.add(data.readInt()); r.writeInt(refuses) }
+                64 -> { cuts.add(data.readInt()); r.writeInt(0) }
                 65 -> { r.writeInt(0); r.writeInt(if (data.readInt() == phone) 1 else 0) }
                 74, 75 -> data.readInt().let { if (known(it)) { r.writeInt(0); string(r, "02:00:00:00:00:0${it % 10}") } else r.writeInt(-109) }
                 76 -> data.readInt().let { if (known(it)) { r.writeInt(0); r.writeInt(line(it)) } else r.writeInt(-109) }
@@ -62,6 +65,7 @@ class BluetoothTest {
                     if (to != null) { dials++; dialed = to }
                     r.writeInt(if (to != null) 0 else -109)
                 }
+                135 -> { hangups++; r.writeInt(0) }
                 134 -> { r.writeInt(0); r.writeInt(0) }
                 157 -> when (data.readInt()) {
                     104 -> r.writeInt(1)
@@ -111,6 +115,9 @@ class BluetoothTest {
     private var dialed = 0                      // 车机把串口拨给了哪台
     private val paged = ArrayList<Int>()        // 改设定招得车机去连的、不在场的手机
     private val calls = ArrayList<Int>()        // 叫车机去连过的手机
+    private val cuts = ArrayList<Int>()         // 断开过哪些手机
+    private var refuses = 0                     // 叫车机去连手机，它回什么
+    private var hangups = 0                     // 断开过几次串口
     private var daemon: Daemon? = null
     private val undo get() = Undo.of(app).noted(Undo.PROFILES)
     private lateinit var bt: Looper
@@ -144,15 +151,20 @@ class BluetoothTest {
         Prefs.init(app)
         Prefs[Prefs.AUTO_CONNECT] = 1
         Prefs.lastPhone = ""
-        for (f in arrayOf("dialing", "again", "wary", "registered")) field(f).setBoolean(null, false)
+        for (f in arrayOf("dialing", "again", "wary", "registered", "pressed", "lost", "rebuilt", "redial", "cancelled")) field(f).setBoolean(null, false)
         field("dialedAt").setLong(null, Long.MIN_VALUE / 2)
         field("near").setInt(null, 0)
+        field("parted").setInt(null, 0)
         field("calling").setInt(null, 0)
         field("port").setInt(null, -1)
         field("retries").setInt(null, 0)
         Undo.of(app).done(Undo.PROFILES)
+        Undo.of(app).done(Undo.PARTED)
         Session.end()
+        Cast::class.java.getDeclaredField("identity").apply { isAccessible = true }.set(null, Identity(ByteArray(32), ByteArray(64), "test"))
         Hotspot::class.java.getDeclaredField("up").apply { isAccessible = true }.setBoolean(null, true)
+        // 别的测试可能真的启动过 Hotspot：不让它在这里去看网卡
+        Hotspot::class.java.getDeclaredField("again").apply { isAccessible = true }.set(null, Runnable {})
         settings[4] = 3
         settings[5] = 3
         daemon = Daemon()
@@ -288,6 +300,7 @@ class BluetoothTest {
         // 上次用的是 5 号；「自动连接」关着
         daemon!!.phoneUp(5)
         daemon!!.tell(0x1f6, 0, 0, 0)
+        daemon!!.tell(0x1f7, 0, 0)
         daemon!!.phoneDown(5)
         Prefs[Prefs.AUTO_CONNECT] = 0
         Session.end()
@@ -492,6 +505,151 @@ class BluetoothTest {
         assertEquals(3, settings[4])
         press()
         assertEquals(2, dials)
+    }
+
+    // ---- 投屏期间断开蓝牙电话
+
+    /** 手机连上投屏、要求放开蓝牙：蓝牙电话断了。 */
+    private fun cast(dev: Int) {
+        daemon!!.phoneUp(dev)
+        daemon!!.tell(0x1f6, 0, 0, 0)
+        Bluetooth.joined()
+        Bluetooth.release()
+        Bluetooth.part()
+        settle()
+        daemon!!.phoneDown(dev)
+    }
+
+    @Test
+    fun partsWithTheBluetoothPhoneWhileCasting() {
+        cast(4)
+        assertEquals(listOf(4), cuts)
+        assertEquals("音乐那一路又报一次，也不当成手机走了又来", 1, dials)
+        daemon!!.tell(0xcf, 4, 0, 0, 0, 1)
+        Bluetooth.rejoin()
+        settle()
+        assertEquals(listOf(4), calls)
+        assertEquals(-1, Undo.of(app).noted(Undo.PARTED))
+        // 用户断开投屏以后电话连回来，不能又自己进投屏；真走开再回来才连
+        daemon!!.phoneUp(4)
+        assertEquals(1, dials)
+        daemon!!.phoneDown(4)
+        daemon!!.phoneUp(4)
+        assertEquals(2, dials)
+    }
+
+    @Test
+    fun theHotspotComingBackWaitsForThePhoneToRejoin() {
+        cast(4)
+        Bluetooth.rejoin()
+        Bluetooth.hotspotUp()
+        settle()
+        assertEquals(1, dials)
+        daemon!!.phoneUp(4)
+        assertEquals(2, dials)
+    }
+
+    @Test
+    fun aPressWhileThePhoneRejoinsGoesOn() {
+        cast(4)
+        Bluetooth.rejoin()
+        settle()
+        press()
+        daemon!!.phoneUp(4)
+        assertEquals(2, dials)
+    }
+
+    @Test
+    fun rejoinsAfterTheAppWasKilled() {
+        Undo.of(app).note(Undo.PARTED, 5)
+        die(Daemon())
+        assertEquals(listOf(5), calls)
+        assertEquals(-1, Undo.of(app).noted(Undo.PARTED))
+    }
+
+    @Test
+    fun keepsTheRecordWhenTheCarRefusesToCallThePhone() {
+        Undo.of(app).note(Undo.PARTED, 5)
+        refuses = -108
+        die(Daemon())
+        assertEquals(5, Undo.of(app).noted(Undo.PARTED))
+        refuses = 0
+        die(Daemon())
+        assertEquals(-1, Undo.of(app).noted(Undo.PARTED))
+    }
+
+    // ---- 手机进不来热点
+
+    private fun credentialsSent() {
+        daemon!!.tell(0x1f6, 0, 0, 0)
+        val io = field("io").get(null) as Iap2Session.Io
+        for (s in 0..2) io.onStage(s)
+        settle()
+    }
+
+    @Test
+    fun rebuildsTheHotspotOnceThenSaysSo() {
+        daemon!!.phoneUp(4)
+        credentialsSent()
+        val began = Session.startedAt
+        settle(10_000)
+        assertEquals("自己再试一次，还不算失败", Session.CONNECTING, Session.state)
+        assertEquals(1, hangups)
+        Bluetooth.hotspotUp()
+        settle()
+        assertEquals(2, dials)
+        credentialsSent()
+        assertEquals("计时接着走", began, Session.startedAt)
+        settle(10_000)
+        assertEquals(Session.FAILED, Session.state)
+        assertEquals("手机没有连上车机热点", Session.error)
+        settle(60_000)
+        assertEquals(2, dials)
+        // 重试：先重起热点，好了再连
+        press()
+        assertEquals(2, dials)
+        Bluetooth.hotspotUp()
+        settle()
+        assertEquals(3, dials)
+    }
+
+    @Test
+    fun aPhoneThatJoinsIsLeftAlone() {
+        daemon!!.phoneUp(4)
+        credentialsSent()
+        Bluetooth.joined()
+        Bluetooth.release()
+        settle(60_000)
+        assertEquals(1, hangups)
+        assertEquals(1, dials)
+    }
+
+    @Test
+    fun cancellingStopsTheRebuild() {
+        daemon!!.phoneUp(4)
+        credentialsSent()
+        settle(10_000)
+        Link.cancel()
+        Bluetooth.hotspotUp()
+        settle(60_000)
+        assertEquals(Session.IDLE, Session.state)
+        assertEquals("用户取消了，热点好了也不自己连", 1, dials)
+        // 只管这一次：以后系统重开 Wi-Fi，热点再起来照样自动连
+        Bluetooth.hotspotUp()
+        settle()
+        assertEquals(2, dials)
+    }
+
+    @Test
+    fun theTimerRunsFromThePress() {
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        Prefs.lastPhone = "02:00:00:00:00:04"
+        press()
+        val began = Session.startedAt
+        settle(3_000)
+        daemon!!.phoneUp(4)
+        daemon!!.tell(0x1f6, 0, 0, 0)
+        assertEquals(began, Session.startedAt)
     }
 
     @Test

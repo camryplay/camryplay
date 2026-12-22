@@ -66,6 +66,13 @@ object Session {
         changed()
     }
 
+    /** 手机的蓝牙串口连上了。已经在计时（用户点了连接、重建热点以后重连）的接着计，不从头来。 */
+    fun found(phone: String, now: Long) {
+        if (state != CONNECTING) return begin(phone, now)
+        this.phone = phone
+        changed()
+    }
+
     /** 当前这一段完成。最后一段完成就是已连接。 */
     fun stageDone(now: Long) {
         if (state != CONNECTING) return

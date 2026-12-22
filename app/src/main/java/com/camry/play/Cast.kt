@@ -184,6 +184,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     override fun log(msg: String) = Logs.core(msg)
 
     override fun onSession(phone: String) {
+        Bluetooth.joined()
+        Hotspot.quiet(true)
         Video.begin()
         val t = HandlerThread("iap2")
         t.start()
@@ -212,6 +214,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             "disableBluetooth" -> {
                 Logs.core("手机要求放开蓝牙，改用投屏隧道")
                 Bluetooth.release()
+                Bluetooth.part()
             }
             else -> Logs.v { "手机命令 $type" }
         }
@@ -249,6 +252,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         }
         t?.quitSafely()
         Audio.end()
+        Bluetooth.rejoin()
+        Hotspot.quiet(false)
         main.post {
             Logs.core("投屏结束：$reason")
             // 仪表上我们写过的曲目清掉；没写过就不碰，免得抹掉车机自己的

@@ -48,6 +48,14 @@ object Hotspot {
     private const val DHCP = "/data/data/" + BuildConfig.APPLICATION_ID + "/lib/libdhcp.so"
 
     /**
+     * 让 Wi-Fi 芯片不做扫描、还原。只在投屏时停：一扫描整块芯片就离开热点的信道，声音就断（实测 17 次断音里 16 次紧跟着扫描）。
+     * 扫描不只是系统找网，腾讯地图在后台每 16 秒也叫系统扫一次来定位，所以在芯片这一层停。
+     * 这时设置里搜不到 Wi-Fi。只改芯片固件的运行状态，系统重开 Wi-Fi、重启就没了。
+     */
+    internal const val QUIET = "/system/bin/wl -i wlan0 scansuppress 1 > /dev/null 2>&1"
+    internal const val RESUME = "/system/bin/wl -i wlan0 scansuppress 0 > /dev/null 2>&1"
+
+    /**
      * 收拾。在 [RUN] 里跑。hostapd 先确认那个进程号确实是它，停了以后等它真的退出（最多 2 秒）；
      * 然后撤掉防火墙放行、路由、地址，把网卡停用（不删，见上）。
      */
@@ -56,7 +64,7 @@ object Hotspot {
         "iptables -w -D CARNET_IN -i $IFACE -j ACCEPT; iptables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
         "ip6tables -w -D CARNET_IN -i $IFACE -j ACCEPT; ip6tables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
         "ndc network route remove local $IFACE 192.168.50.0/24; ndc network route remove local $IFACE fe80::/64; " +
-        "ndc network interface remove local $IFACE; ifconfig $IFACE 0.0.0.0; ifconfig $IFACE down"
+        "ndc network interface remove local $IFACE; ifconfig $IFACE 0.0.0.0; ifconfig $IFACE down; $RESUME"
 
     /** 这次开机的编号。 */
     private const val BOOT = "/proc/sys/kernel/random/boot_id"
@@ -98,6 +106,16 @@ object Hotspot {
         "ndc network route add local $IFACE 192.168.50.0/24 && ndc network route add local $IFACE fe80::/64 && " +
         "iptables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && iptables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT && " +
         "ip6tables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT"
+
+    /** 等 hostapd 真的开始广播（最多 3 秒）：它转到后台时还没开始，这时就把名称和密码给手机，手机会找不到。 */
+    internal const val ON_AIR = "i=0; while [ \"$(cat $NET/$IFACE/operstate)\" != up ]; do [ \$i -lt 30 ] || exit 1; sleep 0.1; i=$((i+1)); done"
+
+    /**
+     * 手机一直进不来时记下热点当时的样子：hostapd 说了什么、网卡通没通、在哪个信道、国家码、连着谁。
+     * 只有出了问题才跑一次。里面没有密码。
+     */
+    internal const val EXAMINE = "cd $RUN || exit 1; { logcat -d -v time -s hostapd | tail -n 12; echo \"网卡 $(cat $NET/$IFACE/operstate)\"; " +
+        "wl -i $IFACE chanspec; wl -i $IFACE country; wl -i $IFACE assoclist; } > hotspot.txt 2>&1; chmod 644 hotspot.txt"
 
     /** 起 DHCP，它退出以后接着收拾。整段放到后台，root 通道马上返回。 */
     internal const val SERVE = "cd $RUN || exit 1; cat $BOOT > session; ( $DHCP $IFACE $ADDRESS $FIRST $POOL $LEASE_SECONDS dhcp.sock; $DOWN; " +
@@ -153,14 +171,17 @@ object Hotspot {
         val follow = Runnable {
             // 看现在的状态，不看通知里带的：排着队的通知可能已经过时
             val now = wifi.wifiState
-            if (up && !File("$NET/$IFACE").exists()) {
+            val gone = !File("$NET/$IFACE").exists()
+            if (up && (gone || stale)) {
+                if (!gone) examine(File(app.filesDir, "run"))
                 up = false
                 state = "-已停"
                 dhcpState = "-已停"
-                Logs.warn("系统重开了 Wi-Fi，热点跟着重起")
+                Logs.warn(if (gone) "系统重开了 Wi-Fi，热点跟着重起" else "手机进不来，热点重起一遍")
                 link?.close()   // DHCP 程序随之退出，那段 root 脚本把剩下的收掉
                 Share.sync(app)
             }
+            stale = false
             if (now == WifiManager.WIFI_STATE_ENABLED) {
                 if (!up) bring(app)
             } else if (now == WifiManager.WIFI_STATE_DISABLED && !asked) {
@@ -169,11 +190,41 @@ object Hotspot {
                 wifi.setWifiEnabled(true)
             }
         }
+        this.handler = handler
+        again = Runnable { handler.post(follow) }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) = follow.run()
         }
         // 这条通知系统会留一份最近的，注册时补发；一份都没有（还没发过）就自己先看一眼
         if (app.registerReceiver(receiver, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION), null, handler) == null) handler.post(follow)
+    }
+
+    /** 手机进不来，要整个重起一遍。 */
+    @Volatile
+    private var stale = false
+    private var again = Runnable {}
+    private var handler: Handler? = null
+
+    /** 投屏开始和结束时调：投屏时不让芯片扫描。哪条线程都能调。 */
+    fun quiet(on: Boolean) {
+        handler?.post { Root.run(if (on) QUIET else RESUME)?.let { Logs.warn("Wi-Fi 扫描没${if (on) "停下" else "恢复"}：$it") } }
+    }
+
+    /** 没起来的再起一次；[rebuild] 是起来了也重起一遍。好了会通知 [Bluetooth.hotspotUp]。哪条线程都能调。 */
+    fun again(rebuild: Boolean) {
+        if (rebuild) stale = true
+        again.run()
+    }
+
+    private fun examine(dir: File) {
+        val out = File(dir, "hotspot.txt")
+        Root.run(EXAMINE)
+        try {
+            for (l in out.readLines()) if (l.isNotBlank()) Logs.core("热点：$l")
+        } catch (e: IOException) {
+            Logs.warn("热点的样子没记下来")
+        }
+        out.delete()
     }
 
     private fun bring(app: Context) {
@@ -236,6 +287,7 @@ object Hotspot {
         val problem = if (o.root(IFACE_UP) != null) "建不出热点用的网卡"
         else if (o.root(HOSTAPD) != null) "hostapd 起不来"
         else if (o.root(ADDRESS_UP) != null) "网卡配不上地址"
+        else if (o.root(ON_AIR) != null) "热点没有广播出来"
         else if (o.root(SERVE) != null) "DHCP 起不来"
         else if (!o.joined()) "DHCP 程序没有连上来"
         else return null
