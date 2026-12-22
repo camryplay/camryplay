@@ -15,7 +15,7 @@ fun seconds(ms: Int): String {
 }
 
 /**
- * 连接用时的时间轴：一条横条按耗时比例分成四段。
+ * 连接用时的时间轴：一条横条按耗时比例分成四段，哪一段再长也不超过一半。
  * 已连接时标出最慢的一段，每段下面写与上次的差；连接中沿用上次的比例，当前段逐步填充；失败的那段变红。
  * 文字在状态变化时算好，绘制时不分配对象。
  */
@@ -58,7 +58,10 @@ class Timeline(ctx: Context) : View(ctx) {
         val done = s.state == Session.CONNECTED
         // 分段比例：已连接按这一次，其余按上一次；还没有过记录就四等分。
         val basis = if (done) s.ms else s.prev
-        for (i in 0 until N) share[i] = if (done || known) basis[i].toFloat() else 1f
+        for (i in 0 until N) share[i] = if (done || known) maxOf(basis[i], 1).toFloat() else 1f
+        // 超过一半的（最多只会有一段）按一半排，不然别的段没地方了。段上写的秒数还是真的
+        val sum = share.sum()
+        for (i in 0 until N) share[i] = minOf(share[i], sum - share[i])
         var slow = 0
         for (i in 1 until N) if (s.ms[i] > s.ms[slow]) slow = i
         for (i in 0 until N) {
@@ -69,14 +72,14 @@ class Timeline(ctx: Context) : View(ctx) {
                 if (known) delta(i, s.ms[i] - s.prev[i]) else note[i] = null
             } else {
                 kind[i] = if (s.state == Session.CONNECTING && i == s.stage) RUN
-                else if (s.state == Session.FAILED && i == s.stage) BAD else WAIT
+                else if (s.state == Session.FAILED && i == s.broken) BAD else WAIT
                 value[i] = when (kind[i]) {
                     RUN -> DOING[i]
-                    BAD -> "超时"
+                    BAD -> "失败"
                     else -> "—"
                 }
                 if (kind[i] == BAD) {
-                    note[i] = "等了 " + (s.waited + 500) / 1000 + " 秒"
+                    note[i] = if (s.waited < 1000) null else "等了 " + (s.waited + 500) / 1000 + " 秒"
                     noteColor[i] = c.bad
                 } else {
                     note[i] = if (known) "上次 " + seconds(s.prev[i]) else null

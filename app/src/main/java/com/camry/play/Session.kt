@@ -16,8 +16,12 @@ object Session {
     var phone = ""
         private set
 
-    /** 正在进行的阶段；失败时是出问题的那一段。 */
+    /** 正在进行的阶段；失败时是停在哪一段。 */
     var stage = 0
+        private set
+
+    /** 失败时出问题的是哪一段。一般就是停下的那一段；热点是和前两段同时准备的，它坏了算 Wi-Fi 的。 */
+    var broken = 0
         private set
 
     /** 这一次各段用时（毫秒）。连接中只有前 [stage] 段有值。 */
@@ -85,9 +89,10 @@ object Session {
         while (state == CONNECTING && stage <= n) stageDone(now)
     }
 
-    fun fail(error: String, hint: String, now: Long) {
+    fun fail(error: String, hint: String, now: Long, broken: Int = stage) {
         if (state != CONNECTING) return
         state = FAILED
+        this.broken = broken
         this.error = error
         this.hint = hint
         waited = (now - stageStartedAt).toInt()

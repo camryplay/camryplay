@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import com.camry.play.ui.Timeline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,6 +40,35 @@ class ScreensTest {
         dir.mkdirs()
         FileOutputStream(File(dir, "$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         controller.pause().stop().destroy()
+    }
+
+    /** 时间轴：某一段再长也只占一半，别的段看得清；没有哪段过半时还是照实际比例。 */
+    @Test
+    fun noStageTakesMoreThanHalfOfTheTimeline() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        fun widths(vararg ms: Int): FloatArray {
+            Session.end()
+            Session.begin("iPhone", 0)
+            var at = 0L
+            for (m in ms) { at += m; Session.stageDone(at) }
+            assertEquals(Session.CONNECTED, Session.state)
+            val v = Timeline(a)
+            Timeline::class.java.getDeclaredMethod("update").apply { isAccessible = true }.invoke(v)
+            v.layout(0, 0, 912, 120)
+            v.draw(Canvas(Bitmap.createBitmap(912, 120, Bitmap.Config.ARGB_8888)))
+            val w = Timeline::class.java.getDeclaredField("segW").apply { isAccessible = true }.get(v) as FloatArray
+            assertEquals("排满，不超出", 900f, w.sum(), 0.5f)
+            for (x in w) assertTrue(w.joinToString(), x >= 95.9f && x <= 456f)
+            return w.copyOf()
+        }
+        assertEquals("Wi-Fi 太长：正好一半", 450f, widths(1000, 900, 30_000, 2000)[2], 0.5f)
+        assertEquals("别的段也一样", 450f, widths(800, 900, 1000, 60_000)[3], 0.5f)
+        assertEquals(450f, widths(90_000, 700, 900, 1200)[0], 0.5f)
+        widths(100, 100, 5000, 60_000)          // 太短的段按最小宽度排，最长的就比一半再小一点
+        widths(0, 0, 0, 3000)                   // 手机没走蓝牙，直接从 Wi-Fi 连上来
+        val w = widths(600, 800, 1400, 1200)
+        assertEquals("没有过半的，照实际比例", 1400f / 4000, w[2] / 900, 0.001f)
+        Session.end()
     }
 
     @Test

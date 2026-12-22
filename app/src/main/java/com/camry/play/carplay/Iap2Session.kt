@@ -84,6 +84,11 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     private var wifiSends = 0
     private var startSends = 0
 
+    // 热点能连了没有；还不能连时手机来要过什么，见 [hotspot]
+    private var open = true
+    private var owesWifi = false
+    private var owesStart = false
+
     // ---- 曲目
     var title = ""; private set
     var artist = ""; private set
@@ -125,6 +130,24 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     }
 
     fun nextDeadline(): Long = link.nextDeadline()
+
+    /**
+     * 热点能连了没有。还不能连的时候照样握手、鉴权，只是手机来要热点信息和投屏入口时先不答，能连了马上补上：
+     * 早说了手机找不到热点，要过好几秒才再找。
+     */
+    fun hotspot(on: Boolean, now: Long) {
+        this.now = now
+        open = on
+        if (closed || !on) return
+        if (owesWifi) sendWifi()
+        if (owesStart) sendStart()
+    }
+
+    /** 手机拿了投屏入口却没来连：再发一次。还没发过的不发。 */
+    fun startAgain(now: Long) {
+        this.now = now
+        if (!closed && open && startSends > 0) send(startSession())
+    }
 
     fun close() {
         closed = true
@@ -197,10 +220,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             0x5702 -> sendWifi()
             0x4E0E -> sendWifi()                   // 手机报了它的传输标识之后要再发一次
             0x4E0D -> io.log("手机报告无线 CarPlay " + if (r.next() && r.u8() == 1) "可用" else "不可用")
-            0x4300 -> if (startSends++ < 3) {
-                send(startSession())
-                if (startSends == 1) io.onStage(STARTED)
-            }
+            0x4300 -> sendStart()
             0x5001 -> nowPlaying()
             0x5201 -> routeUpdate()
             0x5202 -> maneuverUpdate()
@@ -271,8 +291,16 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     }
 
     private fun sendWifi() {
-        if (wifiSends++ >= 8) return
+        owesWifi = !open
+        if (!open || wifiSends++ >= 8) return
         send(w.begin(0x5703).str(1, cfg.ssid).str(2, cfg.passphrase).u8(3, WPA2).u8(4, cfg.channel).finish())
+    }
+
+    private fun sendStart() {
+        owesStart = !open
+        if (!open || startSends++ >= 3) return
+        send(startSession())
+        if (startSends == 1) io.onStage(STARTED)
     }
 
     private fun startSession(): ByteArray {

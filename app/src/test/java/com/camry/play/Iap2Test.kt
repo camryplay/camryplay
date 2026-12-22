@@ -407,6 +407,61 @@ class Iap2Test {
         assertNull(p.closed)
     }
 
+    /** 热点还没起来：握手、鉴权照做，热点信息和投屏入口压着；起来了各补一条，次序不变。 */
+    @Test
+    fun keepsTheHotspotToItselfUntilItIsUp() {
+        val p = Phone(test = this)
+        p.s.hotspot(false, 0)
+        p.sync()
+        assertEquals(1, p.say(0x1D00).size)
+        assertEquals(2, p.say(0xAA05).size)
+        assertTrue(p.say(0x5702).isEmpty())
+        assertTrue(p.say(0x5702).isEmpty())
+        assertTrue(p.say(0x4300).isEmpty())
+        assertTrue(p.say(0x4E0E).isEmpty())
+        assertEquals(listOf(Iap2Session.LINK, Iap2Session.AUTHENTICATED), p.stages)
+        for (b in p.raw) assertFalse(String(b, Charsets.ISO_8859_1).contains("secret123"))
+
+        p.s.hotspot(true, 5000)
+        assertEquals(listOf("57 03", "43 01"), p.heard().map { it.copyOfRange(4, 6).hex() })
+        assertEquals(Iap2Session.STARTED, p.stages.last())
+        p.s.hotspot(true, 5001)
+        assertTrue("补过了", p.heard().isEmpty())
+        assertEquals(1, p.say(0x5702).size)
+        assertNull(p.closed)
+    }
+
+    /** 手机拿了投屏入口没来连：原样再发一次。没发过的不发，关了也不发。 */
+    @Test
+    fun callsThePhoneAgain() {
+        val p = Phone(test = this)
+        p.sync()
+        p.say(0x1D00)
+        p.s.startAgain(1000)
+        assertTrue("还没给过入口", p.heard().isEmpty())
+        val first = p.say(0x4300).single().hex()
+        for (i in 1..3) {
+            p.s.startAgain(1000L + i)
+            assertEquals(first, p.heard().single().hex())
+        }
+        assertEquals("进度只报一次", 1, p.stages.count { it == Iap2Session.STARTED })
+        p.s.close()
+        p.s.startAgain(2000)
+        assertTrue(p.heard().isEmpty())
+    }
+
+    /** 手机没来要过的，热点起来了也不主动发。 */
+    @Test
+    fun sendsNothingThePhoneDidNotAskFor() {
+        val p = Phone(test = this)
+        p.s.hotspot(false, 0)
+        p.sync()
+        p.say(0x1D00)
+        p.s.hotspot(true, 5000)
+        assertTrue(p.heard().isEmpty())
+        assertEquals(1, p.say(0x4300).size)
+    }
+
     @Test
     fun identificationRejectionIsRetriedOnceWithoutTheUnknownMessages() {
         val p = Phone(test = this)

@@ -1,0 +1,72 @@
+package com.camry.play
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** 系统 Wi-Fi 没开、打不开的时候：替它开一次，还不行就把原因说出来，用户重试时再开。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [25], application = Application::class)
+class HotspotWifiTest {
+    private val app = RuntimeEnvironment.getApplication()
+    private val wifi = app.getSystemService(Context.WIFI_SERVICE) as WifiManager
+
+    /** 通知在两条线程之间来回：各转几遍，都做完为止。 */
+    private fun settle() {
+        val h = Hotspot::class.java.getDeclaredField("handler").apply { isAccessible = true }.get(null) as Handler
+        repeat(3) {
+            shadowOf(Looper.getMainLooper()).idle()
+            shadowOf(h.looper).idle()
+        }
+    }
+
+    /** 系统 Wi-Fi 变成这个状态，照真的那样发通知。 */
+    private fun turn(state: Int) {
+        shadowOf(wifi).setWifiState(state)
+        app.sendBroadcast(Intent(WifiManager.WIFI_STATE_CHANGED_ACTION))
+        settle()
+    }
+
+    @Test
+    fun opensWifiOnceThenSaysWhatIsWrong() {
+        // Hotspot 整个进程只有一个：别的测试留下的先清掉
+        fun f(name: String) = Hotspot::class.java.getDeclaredField(name).apply { isAccessible = true }
+        for (n in arrayOf("up", "started", "asked")) f(n).setBoolean(null, false)
+        f("problem").set(null, "")
+        Prefs.init(app)
+        shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_DISABLED)
+        Hotspot.start(app)
+        settle()
+        assertTrue("替系统打开", wifi.isWifiEnabled)
+        assertEquals("正在开，不算失败", "", Hotspot.problem)
+        // Wi-Fi 好了，接着去起热点；这里没有 root 通道，热点起不来，原因要说出来
+        turn(WifiManager.WIFI_STATE_ENABLED)
+        assertTrue(Hotspot.problem, Hotspot.problem.startsWith("root 通道用不了"))
+        assertFalse(Hotspot.started || Hotspot.up)
+
+        turn(WifiManager.WIFI_STATE_ENABLING)
+        turn(WifiManager.WIFI_STATE_DISABLED)
+        assertEquals("车机的 Wi-Fi 没有打开", Hotspot.problem)
+        assertFalse("只替它开一次，不和用户抢", wifi.isWifiEnabled)
+
+        // 用户点了重试：再开一次，热点也真的再起一次
+        Hotspot.retry()
+        settle()
+        assertTrue(wifi.isWifiEnabled)
+        assertEquals("正在开，不算失败", "", Hotspot.problem)
+        turn(WifiManager.WIFI_STATE_ENABLED)
+        assertTrue(Hotspot.problem, Hotspot.problem.startsWith("root 通道用不了"))
+    }
+}

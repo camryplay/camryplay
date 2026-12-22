@@ -111,6 +111,16 @@ object Hotspot {
     var up = false
         private set
 
+    /** 已经起来了，或者正在起、再有一两秒就好：系统 Wi-Fi 开好了，上次留下的也收拾完了。 */
+    @Volatile
+    var started = false
+        private set
+
+    /** 起不来的原因，给用户看的。空的是没有失败（可能还没开始）。 */
+    @Volatile
+    var problem = ""
+        private set
+
     /** 调试页那两行。第一个字符是状态，见 [Probe]。 */
     @Volatile
     var state = "?还没起"
@@ -149,12 +159,12 @@ object Hotspot {
         val app = context.applicationContext
         val wifi = app.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val handler = Handler(HandlerThread("hotspot").apply { start() }.looper)
-        var asked = false
         val follow = Runnable {
             // 看现在的状态，不看通知里带的：排着队的通知可能已经过时
             val now = wifi.wifiState
             if (up && !File("$NET/$IFACE").exists()) {
                 up = false
+                started = false
                 state = "-已停"
                 dhcpState = "-已停"
                 Logs.warn("系统重开了 Wi-Fi，热点跟着重起")
@@ -163,12 +173,21 @@ object Hotspot {
             }
             if (now == WifiManager.WIFI_STATE_ENABLED) {
                 if (!up) bring(app)
-            } else if (now == WifiManager.WIFI_STATE_DISABLED && !asked) {
-                asked = true
-                Logs.core("系统 Wi-Fi 没开，先把它打开")
-                wifi.setWifiEnabled(true)
+            } else if (now == WifiManager.WIFI_STATE_DISABLED || now == WifiManager.WIFI_STATE_UNKNOWN) {
+                if (!asked) {
+                    asked = true
+                    Logs.core("系统 Wi-Fi 没开，先把它打开")
+                    if (!wifi.setWifiEnabled(true)) failed("车机的 Wi-Fi 打不开")
+                } else {
+                    failed("车机的 Wi-Fi 没有打开")
+                }
             }
         }
+        again = Runnable {
+            asked = false
+            follow.run()
+        }
+        this.handler = handler
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) = follow.run()
         }
@@ -176,13 +195,36 @@ object Hotspot {
         if (app.registerReceiver(receiver, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION), null, handler) == null) handler.post(follow)
     }
 
+    /** 替系统开过一次 Wi-Fi 了。只在 hotspot 线程上用。 */
+    private var asked = false
+    private var handler: Handler? = null
+    private var again = Runnable {}
+
+    /** 用户点了重试：起不来的再起一次，系统 Wi-Fi 关着就再开一次。结果照样通知蓝牙那边（[Bluetooth.proceed]）。 */
+    fun retry() {
+        if (problem.isEmpty()) return
+        problem = ""
+        handler?.post(again)
+    }
+
+    private fun failed(why: String) {
+        started = false
+        problem = why
+        Logs.warn("热点起不来：$why")
+        Bluetooth.proceed()
+    }
+
     private fun bring(app: Context) {
         val t = SystemClock.uptimeMillis()
         val band5 = Prefs[Prefs.BAND] == 0
-        val problem = bring(File(app.filesDir, "run"), hostapdConf(IFACE, ssid(), passphrase(), band5), object : Outside {
+        problem = ""
+        val why = bring(File(app.filesDir, "run"), hostapdConf(IFACE, ssid(), passphrase(), band5), object : Outside {
             override fun root(cmd: String) = Root.run(cmd)
             override fun listen(socket: File) {
                 link = DhcpLink(socket, { Logs.core("手机已入网：${it.ip} ${it.host}") }, ::dhcpGone).also { it.open() }
+                // 从这里起一两秒就好：蓝牙那边不用等，先去连手机、过鉴权
+                started = true
+                Bluetooth.proceed()
             }
 
             override fun joined() = link?.ready?.await(3, TimeUnit.SECONDS) == true
@@ -190,17 +232,17 @@ object Hotspot {
                 link?.close()
             }
         })
-        if (problem == null) {
+        if (why == null) {
             up = true
             state = "+${ssid()}，信道 ${channel(band5)}"
             dhcpState = "+已就绪"
             Logs.core("热点已起来：${ssid()}，信道 ${channel(band5)}，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
-            Bluetooth.hotspotUp()
+            Bluetooth.proceed()
             Share.sync(app)
         } else {
-            state = "-$problem"
+            state = "-$why"
             dhcpState = "-热点没起来"
-            Logs.warn("热点起不来：$problem")
+            failed(why)
         }
     }
 
@@ -217,7 +259,7 @@ object Hotspot {
         up = false
         state = "-已停"
         dhcpState = "-DHCP 程序退出了"
-        Logs.warn("DHCP 程序退出了，热点已停")
+        failed("DHCP 程序退出了，热点已停")
     }
 
     /** 起热点的步骤。null 是起来了，否则是原因。 */

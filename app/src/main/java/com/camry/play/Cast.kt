@@ -44,6 +44,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     @Volatile
     private var identity: Identity? = null
 
+    /** 准备到可以和手机说话了（[iap] 给得出参数）。 */
+    val ready: Boolean get() = identity != null
+
     /** 车机自己的蓝牙地址。蓝牙接上以后由它填。 */
     @Volatile
     var bluetooth = "00:00:00:00:00:00"
@@ -99,6 +102,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             return
         }
         identity = id
+        Bluetooth.proceed()
         // Opus 用不了不影响别的：只是通话和 Siri 的声音会留在手机上
         Opus.load(app.filesDir)?.let { Logs.warn("Opus 用不了：$it") }
         icon = renderIcon()
@@ -184,6 +188,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     override fun log(msg: String) = Logs.core(msg)
 
     override fun onSession(phone: String) {
+        Bluetooth.joined()
         Video.begin()
         val t = HandlerThread("iap2")
         t.start()
