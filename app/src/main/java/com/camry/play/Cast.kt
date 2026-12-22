@@ -72,6 +72,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     private val hud = HudFeed(Car)
     private val lead = IntArray(4)
 
+    // 界面要的昼夜，只在主线程用。界面比投屏服务先好，那时 [air] 还没有，先记着
+    private var night = false
+
     // 上一次发给仪表的曲目，只在主线程用
     private var sentTitle = ""
     private var sentArtist = ""
@@ -113,10 +116,16 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             Logs.warn("投屏端口 $PORT 开不了：${e.message}")
             return
         }
-        air = a
+        serve(a)
         Logs.core("投屏已就绪，端口 $PORT，设备号 ${id.deviceId}")
         // 证书先读出来留着（要半秒多），手机连上来的时候就不用等
         Chip.warm()
+    }
+
+    /** 投屏服务好了：交给界面用，把先前记着的昼夜补给它。 */
+    internal fun serve(a: AirPlay) {
+        air = a
+        main.post { a.nightMode(night) }
     }
 
     private fun random(n: Int): ByteArray = ByteArray(n).also { rng.nextBytes(it) }
@@ -160,6 +169,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     fun night(on: Boolean) {
+        night = on
         air?.nightMode(on)
     }
 

@@ -16,7 +16,7 @@ fun seconds(ms: Int): String {
 
 /**
  * 连接用时的时间轴：一条横条按耗时比例分成四段，哪一段再长也不超过一半。
- * 已连接时标出最慢的一段，每段下面写与上次的差；连接中沿用上次的比例，当前段逐步填充；失败的那段变红。
+ * 已连接时标出最慢的一段，每段下面写与上次的差；连接中没走到的段沿用上次的用时，当前段逐步填充；失败的那段变红。
  * 文字在状态变化时算好，绘制时不分配对象。
  */
 class Timeline(ctx: Context) : View(ctx) {
@@ -56,9 +56,11 @@ class Timeline(ctx: Context) : View(ctx) {
         val s = Session
         val known = Session.total(s.prev) > 0
         val done = s.state == Session.CONNECTED
-        // 分段比例：已连接按这一次，其余按上一次；还没有过记录就四等分。
-        val basis = if (done) s.ms else s.prev
-        for (i in 0 until N) share[i] = if (done || known) maxOf(basis[i], 1).toFloat() else 1f
+        // 分段比例：走完的段按这一次，没走到的按上一次；还没有过记录，连上之前就四等分。
+        for (i in 0 until N) {
+            val past = done || (s.state != Session.IDLE && i < s.stage)
+            share[i] = if (done || known) maxOf(if (past) s.ms[i] else s.prev[i], 1).toFloat() else 1f
+        }
         // 超过一半的（最多只会有一段）按一半排，不然别的段没地方了。段上写的秒数还是真的
         val sum = share.sum()
         for (i in 0 until N) share[i] = minOf(share[i], sum - share[i])

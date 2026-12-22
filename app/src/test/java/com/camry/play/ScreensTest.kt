@@ -4,6 +4,9 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import com.camry.play.carplay.AirPlay
+import com.camry.play.carplay.Identity
+import com.camry.play.carplay.Info
 import com.camry.play.ui.Timeline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -71,6 +74,52 @@ class ScreensTest {
         Session.end()
     }
 
+    /** 连接中：走完的段马上按这次的用时重排，不再占着上次的宽度。 */
+    @Test
+    fun finishedStagesTakeThisRunsWidth() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        Session.end()
+        intArrayOf(2700, 1000, 900, 1100).copyInto(Session.prev)
+        fun widths(): FloatArray {
+            val v = Timeline(a)
+            Timeline::class.java.getDeclaredMethod("update").apply { isAccessible = true }.invoke(v)
+            v.layout(0, 0, 912, 120)
+            v.draw(Canvas(Bitmap.createBitmap(912, 120, Bitmap.Config.ARGB_8888)))
+            return (Timeline::class.java.getDeclaredField("segW").apply { isAccessible = true }.get(v) as FloatArray).copyOf()
+        }
+        Session.begin("iPhone", 0)
+        assertEquals("蓝牙正在连：按上次的", 900f * 2700 / 5700, widths()[0], 1f)
+        Session.stageDone(140)
+        val w = widths()
+        assertEquals("蓝牙这次只用了 0.14 秒：收到最窄", 120f, w[0], 0.5f)
+        assertEquals("让出来的给后面的段", 780f * 1000 / 3000, w[1], 1f)
+        Session.fail("超时", "", 15_140)
+        assertEquals("失败了也一样", 120f, widths()[0], 0.5f)
+        Session.end()
+        Session.prev.fill(0)
+    }
+
+    /** 界面比投屏服务先好：那时定下的昼夜不能丢，不然 app 是黑的、手机一直是白的。 */
+    @Test
+    fun phoneGetsTheNightChosenBeforeTheServiceWasUp() {
+        val service = Cast::class.java.getDeclaredField("air").apply { isAccessible = true }
+        val told = AirPlay::class.java.getDeclaredField("night").apply { isAccessible = true }
+        service.set(null, null)
+        Prefs.init(org.robolectric.RuntimeEnvironment.getApplication())
+        Prefs[Prefs.APPEARANCE] = 2
+        Robolectric.buildActivity(MainActivity::class.java).setup()
+        val cfg = Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 200, 30, null, "Toyota")
+        val air = AirPlay(cfg, Identity(ByteArray(32), ByteArray(64), "x"), Cast, Chip.mfi, { ByteArray(it) }, Cast)
+        Cast.serve(air)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(true, told.get(air))
+        // 之后变了照样跟着变
+        Prefs[Prefs.APPEARANCE] = 1
+        assertEquals(false, told.get(air))
+        Prefs[Prefs.APPEARANCE] = 0
+        service.set(null, null)
+    }
+
     @Test
     fun drawEveryScreen() {
         for (night in 0..1) {
@@ -107,13 +156,14 @@ class ScreensTest {
         assertEquals(Session.CONNECTED, Session.state)
         assertEquals(3300, Session.total(Session.ms))
         assertEquals(0, Session.total(Session.prev))
-        // 断开后，这一次就成了「上次」，并且存了下来
-        Session.end()
-        assertEquals(Session.IDLE, Session.state)
-        assertTrue(Session.prev.contentEquals(intArrayOf(600, 200, 1600, 900)))
+        // 一连上就存了下来：投着屏 app 就没了，下次打开也有
         val saved = IntArray(4)
         Prefs.loadTimes(saved)
         assertTrue(saved.contentEquals(intArrayOf(600, 200, 1600, 900)))
+        // 断开后，这一次就成了「上次」
+        Session.end()
+        assertEquals(Session.IDLE, Session.state)
+        assertTrue(Session.prev.contentEquals(intArrayOf(600, 200, 1600, 900)))
         // 失败的连接不算「上次」
         Session.begin("iPhone", 0)
         Session.stageDone(500)

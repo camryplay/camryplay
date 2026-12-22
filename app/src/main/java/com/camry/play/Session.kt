@@ -86,6 +86,8 @@ object Session {
         if (stage == STAGES - 1) {
             state = CONNECTED
             complete = true
+            // 这时就存：投着屏车机断电、app 被关是常事，等断开再存就存不上，下次还按很早以前的排
+            Prefs.saveTimes(ms)
         } else {
             stage++
         }
@@ -120,7 +122,6 @@ object Session {
         if (!complete) return
         complete = false
         ms.copyInto(prev)
-        Prefs.saveTimes(prev)
     }
 
     private fun changed() {
