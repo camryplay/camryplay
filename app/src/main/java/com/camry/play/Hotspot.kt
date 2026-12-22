@@ -56,11 +56,11 @@ object Hotspot {
     internal const val RESUME = "/system/bin/wl -i wlan0 scansuppress 0 > /dev/null 2>&1"
 
     /**
-     * 收拾。在 [RUN] 里跑。hostapd 先确认那个进程号确实是它，停了以后等它真的退出（最多 2 秒）；
+     * 收拾。在 [RUN] 里跑。hostapd 按命令行找（带着我们的配置文件的就是），不靠进程号文件：起不来的那次会把文件删掉，
+     * 之前留下的就再也找不到、一直占着网卡。方括号是为了不找到这段脚本自己。停了以后等它真的退出（最多 2 秒）；
      * 然后撤掉防火墙放行、路由、地址，把网卡停用（不删，见上）。
      */
-    private const val DOWN = "P=$(cat ap/hostapd.pid 2>/dev/null); [ -n \"\$P\" ] && grep -q hostapd /proc/\$P/cmdline 2>/dev/null && " +
-        "{ kill \$P; i=0; while [ -e /proc/\$P ] && [ \$i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; }; rm -f ap/hostapd.pid; " +
+    private const val DOWN = "H='[h]ostapd .*$RUN/ap/'; kill $(pgrep -f \"\$H\"); i=0; while pgrep -f \"\$H\" && [ \$i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; " +
         "iptables -w -D CARNET_IN -i $IFACE -j ACCEPT; iptables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
         "ip6tables -w -D CARNET_IN -i $IFACE -j ACCEPT; ip6tables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
         "ndc network route remove local $IFACE 192.168.50.0/24; ndc network route remove local $IFACE fe80::/64; " +
@@ -76,8 +76,8 @@ object Hotspot {
     internal const val WAIT = "cd $RUN || exit 0; B=$(cat $BOOT); i=0; " +
         "while [ \"$(cat session 2>/dev/null)\" = \"\$B\" ] && [ \$i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; exit 0"
 
-    /** 等完 session 还在：那段脚本没了（被杀了），替它收拾。 */
-    internal const val STALE = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; rm -f session"
+    /** 当场收拾：起到一半不成；或者一开始等完了 session 还在，说明上次起到一半 app 就没了，或者收拾的脚本被杀了。 */
+    internal const val STOP = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; rm -f session"
 
     /**
      * 建热点用的网卡：用博通的 wl 在 wlan0 那块芯片上建一个 AP 网卡（出来叫 wl0.几），改名 bcm1。
@@ -101,7 +101,7 @@ object Hotspot {
      * 芯片停着扫描的话它起不来，所以先放开。
      */
     internal const val HOSTAPD = "cd $RUN && mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && { $RESUME; " +
-        "/system/bin/hw/hostapd -B -P $RUN/ap/hostapd.pid $RUN/ap/hostapd.conf > /dev/null 2>&1; }"
+        "/system/bin/hw/hostapd -B $RUN/ap/hostapd.conf > /dev/null 2>&1; }"
 
     /**
      * 配地址；在系统的路由里把这块网卡登记成本地网络，不然回给手机的包会被送去 4G；
@@ -125,9 +125,6 @@ object Hotspot {
     /** 起 DHCP，它退出以后接着收拾。整段放到后台，root 通道马上返回。 */
     internal const val SERVE = "cd $RUN || exit 1; cat $BOOT > session; ( $DHCP $IFACE $ADDRESS $FIRST $POOL $LEASE_SECONDS dhcp.sock; $DOWN; " +
         "rm -f session ) > /dev/null 2>&1 &"
-
-    /** 起到一半不成的时候用。 */
-    internal const val STOP = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; true"
 
     /** 热点是否已经起来。 */
     @Volatile
@@ -319,12 +316,14 @@ object Hotspot {
     /** 起热点的步骤。null 是起来了，否则是原因。 */
     internal fun bring(dir: File, conf: String, o: Outside): String? {
         o.root(WAIT)?.let { return "root 通道用不了：$it" }
-        if (File(dir, "session").exists()) o.root(STALE)
+        if (File(dir, "session").exists()) o.root(STOP)
         try {
             dir.mkdirs()
             dir.setExecutable(true, false)   // hostapd（wifi 用户）要穿过这一层进它自己的子目录
             File(dir, "hostapd.conf").writeText(conf)
             o.listen(File(dir, "dhcp.sock"))
+            // 从这里到 [SERVE] 之间 app 要是没了，没有人收拾：留个记号，下次一打开先收拾
+            File(dir, "session").writeText("起到一半")
         } catch (e: IOException) {
             o.hangUp()
             return "写不了运行目录：${e.message}"
