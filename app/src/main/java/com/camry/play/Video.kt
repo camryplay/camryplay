@@ -41,6 +41,14 @@ object Video {
     /** 已经喂过解码参数、并且从关键帧开始接上了的那个解码器。只在画面流的线程上用。 */
     private var fed: MediaCodec? = null
 
+    /** 我们的界面是不是在前台。只给出错时的日志用。 */
+    @Volatile
+    var front = false
+
+    /** 解码器上一次自己出错的时刻。 */
+    @Volatile
+    private var failedAt = 0L
+
     @Volatile
     private var first = false
     private var askedAt = 0L
@@ -54,6 +62,8 @@ object Video {
     /** 界面的 Surface 有了，或者没了（null）。在主线程调。 */
     fun surface(s: Surface?) {
         val old: MediaCodec?
+        val since = SystemClock.uptimeMillis() - failedAt
+        if (s == null && failedAt != 0L && since < 3000) host?.log("解码器出错后 $since 毫秒，系统收走了画面")
         synchronized(lock) {
             surface = s
             old = codec
@@ -93,12 +103,17 @@ object Video {
         if (sets != null) host?.needKeyFrame()
 
         val info = MediaCodec.BufferInfo()
-        var failure: String? = null
+        var failure: IllegalStateException? = null
+        var drawing = false
+        var frames = 0
         try {
             while (true) {
+                drawing = false
                 val i = c.dequeueOutputBuffer(info, -1)
                 if (i < 0) continue
+                drawing = true
                 c.releaseOutputBuffer(i, true)
+                frames++
                 if (!first) {
                     first = true
                     host?.onFirstFrame(true)
@@ -106,7 +121,7 @@ object Video {
             }
         } catch (e: IllegalStateException) {
             // 解码器被释放了（正常），或者它自己出了错
-            failure = e.message
+            failure = e
         }
         val broken: Boolean
         synchronized(lock) {
@@ -114,11 +129,18 @@ object Video {
             if (broken) codec = null
         }
         if (broken) {
-            host?.log("解码器出错，重建：$failure")
+            failedAt = SystemClock.uptimeMillis()
+            host?.log("解码器出错，重建：${if (drawing) "上屏" else "取画面"}时，${reason(failure)}，已放 $frames 帧，" +
+                "界面在${if (front) "前台" else "后台"}，画面${if (s.isValid) "还在" else "已被收走"}")
             release(c)
             synchronized(lock) { if (surface === s) Thread({ run(s) }, "video").start() }
         }
     }
+
+    /** 错误的类型和系统给的说明。 */
+    internal fun reason(e: IllegalStateException?): String =
+        if (e is MediaCodec.CodecException) "解码器报错 ${e.diagnosticInfo}（${if (e.isTransient) "暂时的" else if (e.isRecoverable) "可恢复" else "不可恢复"}）"
+        else "${e?.javaClass?.simpleName} ${e?.message ?: "没有说明"}"
 
     /** 解码参数到了。在画面流的线程上调。 */
     fun config(sets: ByteArray) {

@@ -12,6 +12,7 @@ import android.media.MediaRecorder
 import android.os.Process
 import android.os.SystemClock
 import com.camry.play.carplay.AirPlay
+import com.camry.play.carplay.Arrivals
 import com.camry.play.carplay.Info
 import com.camry.play.carplay.Opus
 import com.camry.play.carplay.Playout
@@ -176,6 +177,13 @@ object Audio {
         val talk = call || audioType == "speechRecognition"
         var mic: Mic? = null
 
+        private val name = "$type $audioType"
+        private val openedAt = SystemClock.uptimeMillis()
+        private val arrivals = Arrivals(Info.rate(format))
+        private var gapAt = 0L          // 上一次断声的时刻，补到了多少还没记的时候才有
+        private var gapWritten = 0L
+        private val rate = if (codec == Info.OPUS) 48000 else Info.rate(format)     // Opus 不管时钟是多少，一律解成 48000
+
         private val track: AudioTrack
         private val playout: Playout
         private val frameBytes: Int
@@ -190,8 +198,6 @@ object Audio {
         private val info = MediaCodec.BufferInfo()
 
         init {
-            // Opus 不管时钟是多少，一律解成 48000
-            val rate = if (codec == Info.OPUS) 48000 else Info.rate(format)
             val channels = Info.channels(format)
             val mask = if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
             val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
@@ -251,7 +257,8 @@ object Audio {
         }
 
         /** 写一包之前：该补静音就补，该微调速率就调。 */
-        private fun pace() {
+        private fun pace(now: Long) {
+            if (gapAt != 0L && now - gapAt >= 1000) caughtUp(now)
             val head = track.playbackHeadPosition.toLong() and 0xffffffffL
             if (!wide && head > 0) {
                 wide = true
@@ -259,16 +266,26 @@ object Audio {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
                 track.setBufferSizeInFrames(track.bufferCapacityInFrames)
             }
+            val left = playout.written - head
             var pad = playout.before(head, track.underrunCount)
+            var tell = false
             if (playout.gaps != reported) {
                 reported = playout.gaps
                 // 头几次每次都记，之后每 50 次记一次，免得网络很差时刷屏
-                if (reported <= 5 || reported % 50 == 0) Logs.warn("声音断了一下（这一路第 $reported 次），已补回缓冲")
+                tell = reported <= 5 || reported % 50 == 0
+                if (tell) {
+                    val how = "（$name，打开后 ${now - openedAt} 毫秒，这一路第 $reported 次）：" + arrivals.describe((left * 1000 / rate).toInt())
+                    if (arrivals.paused) Logs.core("手机停了一下才接着发声音$how") else Logs.warn("声音断了一下$how")
+                }
             }
             while (pad > 0) {
                 val n = minOf(pad * frameBytes, silence.size)
                 if (!feed.push(n, frameBytes) { track.write(silence, it, n - it, AudioTrack.WRITE_NON_BLOCKING) }) break
                 pad -= n / frameBytes
+            }
+            if (tell && !arrivals.paused) {
+                gapAt = now
+                gapWritten = playout.written
             }
             if (playout.speed != speed) {
                 speed = playout.speed
@@ -277,9 +294,19 @@ object Audio {
             }
         }
 
+        /** 断声过了一秒：比这段时间多到的，就是晚到后一下子补来的。 */
+        private fun caughtUp(now: Long) {
+            val ms = now - gapAt
+            gapAt = 0
+            if (ms > 2000) return           // 之后手机自己停了，量不准
+            Logs.core("断声后 $ms 毫秒里（$name）多补到 ${(playout.written - gapWritten) * 1000 / rate - ms} 毫秒的声音")
+        }
+
         fun write(buf: ByteArray, off: Int, len: Int) {
+            val now = SystemClock.uptimeMillis()
+            arrivals.packet(buf, off - 12, now)
             mic?.heard()
-            pace()
+            pace(now)
             when (codec) {
                 Info.PCM -> {
                     // 手机发的是高位在前，系统要低位在前：原地对调
@@ -300,6 +327,7 @@ object Audio {
                 }
                 else -> decodeAac(buf, off, len)
             }
+            arrivals.done(SystemClock.uptimeMillis())
         }
 
         private fun decodeAac(buf: ByteArray, off: Int, len: Int) {
@@ -333,6 +361,7 @@ object Audio {
         }
 
         fun release() {
+            if (gapAt != 0L) caughtUp(SystemClock.uptimeMillis())
             mic?.quit()
             try {
                 aac?.release()

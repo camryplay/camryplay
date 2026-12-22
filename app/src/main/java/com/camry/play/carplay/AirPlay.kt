@@ -59,7 +59,7 @@ class AirPlay(
          */
         fun onAudioOpen(id: Int, type: Int, audioType: String, format: Int, input: Boolean, frames: Int): Boolean
 
-        /** 一包音频，已经解密。在这一路自己的线程上调；buf 只在这次调用里有效。 */
+        /** 一包音频，已经解密，[off] 前面 12 字节是包头。在这一路自己的线程上调；buf 只在这次调用里有效。 */
         fun onAudio(id: Int, buf: ByteArray, off: Int, len: Int)
 
         /** 这一路关了。和 [onAudio] 在同一个线程上，所以两者不会同时发生。 */

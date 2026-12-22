@@ -109,6 +109,16 @@ class MainActivity : Activity() {
         if (BuildConfig.DEBUG) Demo.handle(this, intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        Video.front = true
+    }
+
+    override fun onPause() {
+        Video.front = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
         Session.unlisten(onSession)
         Prefs.unlisten(onPref)
