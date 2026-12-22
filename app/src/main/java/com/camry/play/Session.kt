@@ -78,11 +78,19 @@ object Session {
         changed()
     }
 
+    /** 连接中要用户做点什么时，在界面上说一声。这一段完成就收起。 */
+    fun advise(hint: String) {
+        if (state != CONNECTING || this.hint == hint) return
+        this.hint = hint
+        changed()
+    }
+
     /** 当前这一段完成。最后一段完成就是已连接。 */
     fun stageDone(now: Long) {
         if (state != CONNECTING) return
         ms[stage] = (now - stageStartedAt).toInt()
         stageStartedAt = now
+        hint = ""
         if (stage == STAGES - 1) {
             state = CONNECTED
             complete = true

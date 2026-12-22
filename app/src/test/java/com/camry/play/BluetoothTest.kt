@@ -122,6 +122,7 @@ class BluetoothTest {
     private val calls = ArrayList<Int>()        // 叫车机去连过的手机
     private val cuts = ArrayList<Int>()         // 断开过哪些手机
     private var refuses = 0                     // 叫车机去连手机，它回什么
+    private var inside = false                  // 手机连着热点
     private var daemon: Daemon? = null
     private val undo get() = Undo.of(app).noted(Undo.PROFILES)
     private lateinit var bt: Looper
@@ -172,7 +173,8 @@ class BluetoothTest {
         Prefs.init(app)
         Prefs[Prefs.AUTO_CONNECT] = 1
         Prefs.lastPhone = ""
-        for (f in arrayOf("dialing", "again", "wary", "registered", "wanted", "rebuilt", "redial", "cancelled", "kept", "back", "direct")) field(f).setBoolean(null, false)
+        for (d in 4..5) Prefs.met("02:00:00:00:00:0$d", true)
+        for (f in arrayOf("dialing", "again", "wary", "registered", "wanted", "rebuilt", "redial", "cancelled", "kept", "back", "direct", "expecting", "patient")) field(f).setBoolean(null, false)
         field("dialedAt").setLong(null, Long.MIN_VALUE / 2)
         field("near").setInt(null, 0)
         field("parted").setInt(null, 0)
@@ -195,6 +197,7 @@ class BluetoothTest {
         Bluetooth.outside = object : Bluetooth.Outside {
             override fun service(): IBinder? = daemon
             override fun root(cmd: String): String? {
+                if (cmd == Hotspot.OCCUPIED) return if (inside) null else "命令没有成功"
                 assertEquals(Bluetooth.REGISTER, cmd)
                 File(app.filesDir, "run/btreg.txt").writeText(if (daemon!!.library) "ok 补登记了\n" else "no 蓝牙库还没初始化\n")
                 return null
@@ -927,6 +930,69 @@ class BluetoothTest {
         assertEquals(2, dials)
         hotspotTurns(started = true, up = true)
         assertEquals(3, dials)
+    }
+
+    /** 这里没有真手机应答，iAP2 链路十几秒就判断开。要等更久的测试把它拿掉，只看等待和重连。 */
+    private fun phoneAnswers() = field("session").set(null, null)
+
+    /** 朋友那台车机 2026-12-22 的日志：第一次连，手机过了 38 秒才入网，这之前热点被一遍遍重起。 */
+    @Test
+    fun waitsForAPhoneThatIsNew() {
+        Prefs.met("02:00:00:00:00:04", false)
+        daemon!!.phoneUp(4)
+        credentialsSent()
+        phoneAnswers()
+        settle(3_000)
+        assertTrue(Session.hint.contains("使用 CarPlay"))
+        settle(35_000)
+        assertEquals("不催、不断开", 0 to 0, field("called").getInt(null) to hangups)
+        inside = true
+        Bluetooth.entered()
+        settle()
+        assertEquals("进来了就不用提示了", "", Session.hint)
+        settle(3_000)
+        assertEquals("进来了还没连投屏，再叫它", 1, field("called").getInt(null))
+        Bluetooth.joined()
+        settle(60_000)
+        assertEquals(0 to 1, hangups to dials)
+        assertTrue("以后按熟手机来", Prefs.met("02:00:00:00:00:04"))
+    }
+
+    @Test
+    fun givesUpOnANewPhoneWithoutRebuilding() {
+        Prefs.met("02:00:00:00:00:04", false)
+        daemon!!.phoneUp(4)
+        credentialsSent()
+        phoneAnswers()
+        settle(62_000)
+        assertEquals(Session.CONNECTING, Session.state)
+        settle(12_000)
+        assertEquals(Session.FAILED, Session.state)
+        assertEquals(1 to 1, hangups to dials)
+        assertTrue("热点没动", Hotspot.up)
+    }
+
+    @Test
+    fun neverRebuildsTheHotspotUnderAPhone() {
+        daemon!!.phoneUp(4)
+        credentialsSent()
+        phoneAnswers()
+        settle(11_000)
+        // 刚要放弃时它进来了：重新数
+        inside = true
+        Bluetooth.entered()
+        settle(4_000)
+        assertEquals(0, hangups)
+        settle(9_000)
+        assertEquals("只重连串口", 1 to 2, hangups to dials)
+        assertTrue(Hotspot.up)
+        credentialsSent()
+        phoneAnswers()
+        settle(12_000)
+        assertEquals("手机连上了热点，但没有开始投屏", Session.error)
+        press()
+        assertEquals("点重试也不重起", 3, dials)
+        assertTrue(Hotspot.up)
     }
 
     @Test

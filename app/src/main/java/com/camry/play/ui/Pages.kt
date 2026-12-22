@@ -71,6 +71,7 @@ fun connectPage(a: MainActivity): Page {
             Session.CONNECTING -> {
                 rLabel.text = "已用时"
                 tick.run()
+                if (s.hint.isNotEmpty()) extra.put(a.label(s.hint, 24, c.tx, 500), WRAP, WRAP, mt = 28)
                 bottom.add(a.btn("取消") { Link.cancel() }, WRAP, 64).setPadding(a.dp(36), 0, a.dp(36), 0)
             }
             Session.FAILED -> {

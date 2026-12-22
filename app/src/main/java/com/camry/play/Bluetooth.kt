@@ -648,7 +648,8 @@ internal object Bluetooth : IBinder.DeathRecipient {
             return
         }
         if (asked) {
-            Hotspot.retry(called >= CALLS)                  // 上次没起来的再起一次；手机一直没进来的整个重起
+            // 上次没起来的再起一次；手机一直没进来的整个重起。已经进来了的不重起，那会把它踢掉
+            Hotspot.retry(called >= CALLS && !inside())
             called = 0
         }
         val why = if (wary && !asked) "上次连串口时蓝牙服务死了，等用户点连接" else dialNow()
@@ -947,6 +948,8 @@ internal object Bluetooth : IBinder.DeathRecipient {
         session = null
         bt?.removeCallbacks(tick)
         bt?.removeCallbacks(noShow)
+        expecting = false
+        patient = false
         while (true) (sent.poll() ?: break).close()
         Logs.core("蓝牙串口：$reason")
         settle()
@@ -960,15 +963,54 @@ internal object Bluetooth : IBinder.DeathRecipient {
     private const val CALLS = 3
     private var called = 0
 
-    /** 手机一直不来，已经替它重起过热点了。 */
+    /** 手机一直不来，已经替它重连过一遍了。 */
     private var rebuilt = false
 
     /**
+     * 没连上过投屏的手机多等这么久：它要用户在弹窗里点「使用 CarPlay」，或者自己慢慢去找热点
+     * （有一台等了 38 秒才入网）。这期间不断蓝牙、不重起热点，断了它就得从头来。
+     */
+    private const val FIRST_MS = 60_000L
+
+    /** 入口发出去了，手机还没拿到热点的地址。 */
+    private var expecting = false
+
+    /** 正在多等一台没连上过的手机。 */
+    private var patient = false
+
+    /** 有没有手机正连着热点。 */
+    private fun inside() = outside.root(Hotspot.OCCUPIED) == null
+
+    /** 手机拿到热点的地址了。来得晚的从现在起重新数，别刚进来就断开它。哪条线程都能调。 */
+    fun entered() {
+        bt?.post {
+            if (!expecting) return@post
+            expecting = false
+            called = 0
+            if (!patient) return@post
+            patient = false
+            main.post { Session.advise("") }
+            bt?.removeCallbacks(noShow)
+            bt?.postDelayed(noShow, ANSWER_MS)
+        }
+    }
+
+    /**
      * 投屏时车机的 Wi-Fi 断过的话，手机还不知道上一次投屏已经没了，这时发给它的入口它不理，以后也不会自己来，
-     * 过几秒再发一次就来了（都是实测）。一直不来就重起热点再连一遍，还不来才报错。
+     * 过几秒再发一次就来了（都是实测）。一直不来就重起热点再连一遍（手机已经在热点里就只重连），还不来才报错。
+     * 没连上过的手机先多等一阵（[FIRST_MS]），等完还不来直接报错。
      */
     private val noShow = object : Runnable {
         override fun run() {
+            val phone = Prefs.lastPhone
+            val fresh = !Prefs.met(phone)
+            if (fresh && expecting && !patient && called == 0 && !inside()) {
+                patient = true
+                Logs.core("第一次连这台手机，多等它一会儿")
+                main.post { Session.advise("请看一下 iPhone，如果弹出 CarPlay 提示，点「使用 CarPlay」") }
+                bt?.postDelayed(this, FIRST_MS)
+                return
+            }
             if (called < CALLS) {
                 called++
                 Logs.core("手机没来连投屏，再叫它一次")
@@ -977,8 +1019,14 @@ internal object Bluetooth : IBinder.DeathRecipient {
                 bt?.postDelayed(this, ANSWER_MS)
                 return
             }
+            val within = inside()
             hangUp("手机一直没来连投屏")
-            if (rebuilt) return tell("在手机的 Wi-Fi 里看看有没有 ${Hotspot.ssid()}，然后重试", "手机没有连上车机热点", 2)
+            if (rebuilt || fresh) {
+                Prefs.met(phone, false)                     // 手机上可能删过这台车，要重新点同意：下次多等
+                if (within) tell("在 iPhone 上关掉再打开蓝牙，然后重试", "手机连上了热点，但没有开始投屏", 2)
+                else tell("在手机的 Wi-Fi 里看看有没有 ${Hotspot.ssid()}，然后重试", "手机没有连上车机热点", 2)
+                return
+            }
             rebuilt = true
             // 电话那一路是我们断开的，刚叫它连回来：连上了再连串口
             if (back) calling(near) else dial(true)
@@ -991,6 +1039,9 @@ internal object Bluetooth : IBinder.DeathRecipient {
             bt?.removeCallbacks(noShow)
             called = 0
             rebuilt = false
+            expecting = false
+            patient = false
+            if (port >= 0) Prefs.met(Prefs.lastPhone, true)
         }
     }
 
@@ -1035,6 +1086,8 @@ internal object Bluetooth : IBinder.DeathRecipient {
                 else -> {
                     Logs.core("已把热点和投屏入口发给手机")
                     called = 0
+                    expecting = true
+                    patient = false
                     bt?.postDelayed(noShow, ANSWER_MS)
                 }
             }

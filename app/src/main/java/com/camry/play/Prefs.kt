@@ -61,6 +61,13 @@ object Prefs {
             if (v != lastPhone) sp.edit().putString("last_phone", v).apply()
         }
 
+    /** 这台手机（蓝牙地址）连上过投屏没有。 */
+    fun met(phone: String): Boolean = sp.getBoolean("met_$phone", false)
+
+    fun met(phone: String, yes: Boolean) {
+        if (met(phone) != yes) sp.edit().putBoolean("met_$phone", yes).apply()
+    }
+
     /** 上一次完整连接的四段用时（毫秒），重启后还在。 */
     fun loadTimes(out: IntArray) {
         for (i in out.indices) out[i] = sp.getInt("time$i", 0)

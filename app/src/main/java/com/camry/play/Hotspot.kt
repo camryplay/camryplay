@@ -122,6 +122,9 @@ object Hotspot {
     internal const val EXAMINE = "cd $RUN || exit 1; { logcat -d -v time -s hostapd | tail -n 12; echo \"网卡 $(cat $NET/$IFACE/operstate)\"; " +
         "wl -i $IFACE chanspec; wl -i $IFACE country; wl -i $IFACE assoclist; } > hotspot.txt 2>&1; chmod 644 hotspot.txt"
 
+    /** 有没有设备正连着热点：有就成功。没有的话 assoclist 什么都不输出。 */
+    internal const val OCCUPIED = "/system/bin/wl -i $IFACE assoclist | grep -q ."
+
     /** 起 DHCP，它退出以后接着收拾。整段放到后台，root 通道马上返回。 */
     internal const val SERVE = "cd $RUN || exit 1; cat $BOOT > session; ( $DHCP $IFACE $ADDRESS $FIRST $POOL $LEASE_SECONDS dhcp.sock; $DOWN; " +
         "rm -f session ) > /dev/null 2>&1 &"
@@ -272,7 +275,10 @@ object Hotspot {
         val why = bring(File(app.filesDir, "run"), hostapdConf(IFACE, ssid(), passphrase(), band5), object : Outside {
             override fun root(cmd: String) = Root.run(cmd)
             override fun listen(socket: File) {
-                link = DhcpLink(socket, { Logs.core("手机已入网：${it.ip} ${it.host}") }, ::dhcpGone).also { it.open() }
+                link = DhcpLink(socket, {
+                    Logs.core("手机已入网：${it.ip} ${it.host}")
+                    Bluetooth.entered()
+                }, ::dhcpGone).also { it.open() }
                 // 从这里起一两秒就好：蓝牙那边不用等，先去连手机、过鉴权
                 started = true
                 Bluetooth.proceed()
