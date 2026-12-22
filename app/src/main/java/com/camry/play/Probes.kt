@@ -23,6 +23,7 @@ object Probes {
         Probe("车速") { Car.speedText() },
         Probe("昼夜") { Car.nightText() },
         Probe("仪表服务") { Car.meterState },
+        Probe("音源") { Car.sourceState },
         Probe("方控") { Car.keyState },
     )
 

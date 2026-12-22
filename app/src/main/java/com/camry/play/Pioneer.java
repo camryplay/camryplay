@@ -5,6 +5,8 @@ import android.os.Looper;
 
 import java.lang.ref.WeakReference;
 
+import jp.pioneer.ceam.MediaManager.MediaController;
+import jp.pioneer.ceam.MediaManager.MediaListener;
 import jp.pioneer.ceam.MeterService.MeterAudioIQTInfo;
 import jp.pioneer.ceam.MeterService.MeterNaviInfo;
 import jp.pioneer.ceam.MeterService.MeterServiceController;
@@ -15,7 +17,7 @@ import jp.pioneer.ceam.widget.MiscManager.MiscManagerListener;
 import jp.pioneer.ceam.widget.SettingServer.SettingServerController;
 
 /**
- * 对车机系统自带类库的调用，全在这一个文件里：仪表和 HUD、昼夜、车速脉冲。
+ * 对车机系统自带类库的调用，全在这一个文件里：仪表和 HUD、昼夜、车速脉冲、音源和麦克风。
  *
  * 这些类在车机的启动类路径里，安装包里没有。类不在、它要的本地库加载不了，第一次用到时会抛错，
  * 所以每个 open 都可能抛 Throwable，由 [Car] 接住并记下原因。只在 [Car] 的线程上用。
@@ -30,7 +32,14 @@ final class Pioneer {
 
         /** 车速，km/h。 */
         void speed(int kmh);
+
+        /** 车机的音源换了。 */
+        void source();
     }
+
+    /** 爱趣听的音源编号：投屏的音乐从这里出声。 */
+    static final int MEDIA_SOURCE = 300;
+    private static final int FRONT = 1;       // 前排
 
     private MeterServiceController meter;
     private SettingServerController setting;
@@ -43,6 +52,9 @@ final class Pioneer {
     private WeakReference<MiscManagerListener> miscRef;
     private GpsChipsListener speedListener;
     private WeakReference<GpsChipsListener> speedRef;
+    private MediaController media;
+    private MediaListener mediaListener;
+    private WeakReference<MediaListener> mediaRef;
 
     // ---------------------------------------------------------------- 仪表、HUD
 
@@ -141,5 +153,49 @@ final class Pioneer {
         };
         speedRef = new WeakReference<>(speedListener);
         gps.registerListener(speedRef);
+    }
+
+    // ---------------------------------------------------------------- 音源、麦克风
+
+    /** 开始收音源变化。回调在调用这个方法的线程上。 */
+    void openSource(final Events events) {
+        MediaController m = MediaController.getInstance();
+        mediaListener = new MediaListener() {
+            // 车机上两个都有，没确认它叫的是哪一个。收到只是去重新读一次，叫两遍也没关系
+            @Override
+            public void onCurSourceChanged(int display, int source, int state) {
+                events.source();
+            }
+
+            @Override
+            public void onCurSourceChanged(int display, int source, int state, int reason) {
+                events.source();
+            }
+        };
+        mediaRef = new WeakReference<>(mediaListener);
+        m.registerListener(mediaRef);
+        media = m;
+    }
+
+    boolean hasSource() {
+        return media != null;
+    }
+
+    int source() {
+        return media.getCurSource(FRONT);
+    }
+
+    /** 切到爱趣听的音源。车机稍后才换好，换好了会通知。 */
+    void selectMedia() {
+        media.change2Source(FRONT, MEDIA_SOURCE);
+    }
+
+    /** 车机的麦克风一次只归一个应用，不归我们时录到的是静音。返回是不是已经归我们。 */
+    boolean takeMic(String me) {
+        return me.equals(media.getCurMicToken()) || (media.requestMicOn(me) && me.equals(media.getCurMicToken()));
+    }
+
+    void giveMic(String me) {
+        if (me.equals(media.getCurMicToken())) media.requestMicOff(me);
     }
 }

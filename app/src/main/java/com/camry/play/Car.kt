@@ -15,6 +15,7 @@ import android.os.Looper
  * - 昼夜：先锋的类库跟车灯；用不了就问适配层服务（[Pal]）。
  * - 车速：适配层服务，有变化才通知；它不支持就收先锋的车速脉冲；都没有就是 -1，由设置里的默认车速顶上。
  * - 方控：适配层服务。
+ * - 音源和麦克风：先锋的类库，怎么用在 [Route] 里。
  *
  * 所有对车机的调用都在一个专门的线程（"car"）上做，主线程不等它。没有事件时这个线程不醒。
  * 实机上还没有验证过：每一项现在走的是哪条路、为什么不行，调试页「车机状态」里看得到。
@@ -47,10 +48,11 @@ object Car : HudFeed.Out {
     val TURNS = arrayOf("左转", "右转", "直行", "掉头", "环岛", "到达")
     val MANEUVERS = intArrayOf(1, 2, 3, 4, 6, 12)
 
-    /** 四项各自的状态，给调试页看：第一个字符 + 正常、- 异常、? 还没接上，后面是说明。 */
+    /** 各项的状态，给调试页看：第一个字符 + 正常、- 异常、? 还没接上，后面是说明。 */
     @Volatile var meterState = "?未接入"; private set
     @Volatile var nightState = "?未接入"; private set
     @Volatile var speedState = "?未接入"; private set
+    @Volatile var sourceState = "?未接入"; private set
     val keyState: String get() = pal?.keys ?: "?未接入"
 
     private val main = Handler(Looper.getMainLooper())
@@ -74,6 +76,8 @@ object Car : HudFeed.Out {
         override fun key(key: Int) {
             main.post { pressed(key) }
         }
+
+        override fun source() = Route.refresh(pioneer)
 
         // 适配层握完手了：它不给车速的话，改收车速脉冲
         override fun attached() {
@@ -125,6 +129,12 @@ object Car : HudFeed.Out {
             "+跟车灯"
         }
 
+        if (sourceState[0] != '+') sourceState = attempt("source", "音源类库") {
+            p.openSource(fromCar)
+            p.giveMic(app.packageName)        // 上次在录音时进程死了的话，麦克风还记在我们名下
+            "+已接上"
+        }
+
         // 适配层服务：方控只有它；车速先问它；昼夜在上面不行时问它
         if (pal == null) {
             val l = Pal(Handler(looper), fromCar)
@@ -164,6 +174,11 @@ object Car : HudFeed.Out {
         }
         g.edit().remove(name).commit()
         return state
+    }
+
+    /** 在车机线程上做一件和音源有关的事。音源类库用不了时给 null。 */
+    internal fun onSource(delay: Long = 0, what: (Pioneer?) -> Unit) {
+        car?.postDelayed({ what(pioneer?.takeIf { it.hasSource() }) }, delay)
     }
 
     /** 车速那一行的说明：适配层给的优先，其次车速脉冲。 */

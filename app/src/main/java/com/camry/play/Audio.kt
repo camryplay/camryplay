@@ -9,6 +9,7 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.os.SystemClock
 import com.camry.play.carplay.AirPlay
 import com.camry.play.carplay.Info
 import com.camry.play.carplay.Opus
@@ -19,7 +20,7 @@ import java.nio.ByteBuffer
  * 手机送来的声音的播放，和麦克风的上行。
  * 每一路音频一个系统的 AudioTrack：PCM 直接写；Opus 用车机系统的 libopus 解；AAC 用系统的解码器解。
  * [open] 在控制连接的线程上调，[data]、[close] 在那一路自己的线程上调，所以一路之内不用加锁；每包不分配内存。
- * 混音、输出到哪个喇叭都是系统的事。
+ * 混音是系统的事；走车机的哪条通道、音源和焦点在 [Route] 里。
  *
  * 音质上守三条：
  * 1. 不动声音本身：采样原样交给系统，不调音量（播报降音除外）、不做任何处理；AAC 解码器的动态压缩全部关掉。
@@ -29,14 +30,17 @@ import java.nio.ByteBuffer
 object Audio {
     private const val DUCKED = 0.25f
 
+    /** 写不进去时最多等这么久（毫秒）。车机的输出口不收声音时不能一直等：等着的线程退不出来，这一路就再也关不掉。 */
+    private const val STALL = 200
+
     private val outs = arrayOfNulls<Out>(8)
     private var ducked = false
     private var manager: AudioManager? = null
-    private var focused = false
-    private val onFocus = AudioManager.OnAudioFocusChangeListener { }
+    private var played = false          // 这次会话放过音乐：暂停时也留着音乐的焦点，放掉的话车机会关掉这个音源
 
     fun init(context: Context) {
         manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        Route.init(context)
     }
 
     /** 车机音频输出的采样率：44100 或 48000。问不到按 48000。 */
@@ -54,13 +58,11 @@ object Audio {
         if (input) o.mic = Mic(air, id, format, frames).also { it.start() }
         synchronized(this) {
             outs[id] = o
-            if (o.main && ducked) o.volume(DUCKED)
-            if (!focused) {
-                // 告诉系统我们要出声了，别的音源（收音机、车机自己的音乐）让一让
-                focused = manager?.requestAudioFocus(onFocus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            }
+            if (o.music && ducked) o.volume(DUCKED)
+            if (o.music) played = true
+            route(o.music || o.talk)
         }
-        Logs.v { "音频开：类型 $type $audioType，${Info.rate(format)} Hz ${Info.channels(format)} 声道，编码 $codec${if (input) "，带麦克风" else ""}" }
+        Logs.v { "音频开：类型 $type $audioType，${Info.rate(format)} Hz ${Info.channels(format)} 声道，编码 $codec，通道 ${if (o.music) Route.MEDIA else Route.GUIDE}${if (input) "，带麦克风" else ""}" }
         return true
     }
 
@@ -73,6 +75,7 @@ object Audio {
         synchronized(this) {
             o = outs[id]
             outs[id] = null
+            route(false)
         }
         o?.release()
         Logs.v { "音频关：$id" }
@@ -82,20 +85,94 @@ object Audio {
     @Synchronized
     fun duck(on: Boolean) {
         ducked = on
-        for (o in outs) if (o != null && o.main) o.volume(if (on) DUCKED else 1f)
+        for (o in outs) if (o != null && o.music) o.volume(if (on) DUCKED else 1f)
     }
 
     /** 会话结束。 */
     @Synchronized
     fun end() {
         ducked = false
-        if (focused) manager?.abandonAudioFocus(onFocus)
-        focused = false
+        played = false
+        route(false)
+    }
+
+    /** 麦克风归我们了：等着的可以开始录。 */
+    @Synchronized
+    fun micReady() {
+        for (o in outs) o?.mic?.granted()
+    }
+
+    /** 把现在有哪几种声音告诉 [Route]。拿着锁调，这样先后次序不会乱。 */
+    private fun route(pick: Boolean) {
+        var guide = false
+        var call = false
+        var mic = false
+        for (o in outs) if (o != null) {
+            if (!o.music) guide = true
+            if (o.call) call = true
+            if (o.mic != null) mic = true
+        }
+        Route.update(played, guide, call, mic, pick)
+    }
+
+    /** 不用函数类型：那样每包都要把帧数装箱。 */
+    internal fun interface Frames {
+        fun wrote(n: Int)
+    }
+
+    /** 往系统的缓冲里写，不会一直等。[out] 每写进去一些叫一次，给的是帧数；[nap] 是等一小会儿（5 毫秒）。 */
+    internal class Feed(private val out: Frames, private val nap: () -> Unit) {
+        private var stuck = false
+
+        /**
+         * 写 [size] 这么多，[unit] 是一帧占多少。[w] 从给它的位置接着写，不等，返回写进去多少。
+         * [STALL] 毫秒一点都写不进去，剩下的不要了，以后每包只试一次，直到又写得进去。返回是不是全写进去了。
+         */
+        inline fun push(size: Int, unit: Int, w: (Int) -> Int): Boolean {
+            var done = 0
+            var waited = 0
+            while (done < size) {
+                val n = w(done)
+                if (n < 0) return false
+                if (n > 0) {
+                    done += n
+                    waited = 0
+                    took(n / unit)
+                } else {
+                    if (!wait(waited)) return false
+                    waited += 5
+                }
+            }
+            return true
+        }
+
+        fun took(frames: Int) {
+            out.wrote(frames)
+            if (stuck) {
+                stuck = false
+                Logs.v { "车机又收声音了" }
+            }
+        }
+
+        /** 已经等了 [waited] 毫秒。返回要不要再试。 */
+        fun wait(waited: Int): Boolean {
+            if (!stuck && waited >= STALL) {
+                stuck = true
+                Logs.v { "车机不收声音，先丢掉（音源不在爱趣听时是正常的）" }
+            }
+            if (stuck) return false
+            nap()
+            return true
+        }
     }
 
     private class Out(type: Int, audioType: String, format: Int, private val codec: Int) {
-        /** 是不是主声道上的音乐：导航播报时压低的是它。 */
-        val main = type == 102 || (type == 100 && (audioType == "media" || audioType == "default" || audioType == "compatibility" || audioType == ""))
+        /** 是不是音乐：导航播报时压低的是它。 */
+        val music = Route.isMusic(type, audioType)
+        val call = audioType == "telephony"
+
+        /** 通话或 Siri。 */
+        val talk = call || audioType == "speechRecognition"
         var mic: Mic? = null
 
         private val track: AudioTrack
@@ -105,6 +182,7 @@ object Audio {
         private var speed: Int
         private var reported = 0
         private var wide = false
+        private val feed = Feed({ playout.wrote(it) }, { Thread.sleep(5) })
         private var opus = 0L
         private var pcm: ShortArray? = null
         private var aac: MediaCodec? = null
@@ -115,19 +193,14 @@ object Audio {
             val rate = if (codec == Info.OPUS) 48000 else Info.rate(format)
             val channels = Info.channels(format)
             val mask = if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
-            val usage = when {
-                audioType == "telephony" -> AudioAttributes.USAGE_VOICE_COMMUNICATION
-                type == 101 || audioType == "alert" -> AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
-                else -> AudioAttributes.USAGE_MEDIA
-            }
             val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
             if (min <= 0) throw IllegalStateException("系统不支持 $rate Hz")
             // 垫底：音乐 150 毫秒，提示音 80 毫秒，通话和语音 60 毫秒（要跟手，垫少一点）
-            val cushion = rate * (if (audioType == "telephony" || audioType == "speechRecognition") 60 else if (main) 150 else 80) / 1000
+            val cushion = rate * (if (talk) 60 else if (music) 150 else 80) / 1000
             frameBytes = channels * 2
             // 缓冲的容量是垫底的三倍：垫底上面留出两倍的余量给一下子涌过来的包
             track = AudioTrack(
-                AudioAttributes.Builder().setUsage(usage).setContentType(if (main) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SPEECH).build(),
+                AudioAttributes.Builder().setLegacyStreamType(if (music) Route.MEDIA else Route.GUIDE).build(),
                 AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build(),
                 maxOf(min, cushion * 3 * frameBytes), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE,
             )
@@ -191,10 +264,8 @@ object Audio {
             }
             while (pad > 0) {
                 val n = minOf(pad * frameBytes, silence.size)
-                val w = track.write(silence, 0, n)
-                if (w <= 0) break
-                playout.wrote(w / frameBytes)
-                pad -= w / frameBytes
+                if (!feed.push(n, frameBytes) { track.write(silence, it, n - it, AudioTrack.WRITE_NON_BLOCKING) }) break
+                pad -= n / frameBytes
             }
             if (playout.speed != speed) {
                 speed = playout.speed
@@ -217,16 +288,12 @@ object Audio {
                         buf[i + 1] = t
                         i += 2
                     }
-                    val w = track.write(buf, off, end - off)
-                    if (w > 0) playout.wrote(w / frameBytes)
+                    feed.push(end - off, frameBytes) { track.write(buf, off + it, end - off - it, AudioTrack.WRITE_NON_BLOCKING) }
                 }
                 Info.OPUS -> {
                     val p = pcm!!
                     val n = Opus.decode(opus, buf, off, len, p)
-                    if (n > 0) {
-                        val w = track.write(p, 0, n)
-                        if (w > 0) playout.wrote(w)
-                    }
+                    if (n > 0) feed.push(n, 1) { track.write(p, it, n - it, AudioTrack.WRITE_NON_BLOCKING) }
                 }
                 else -> decodeAac(buf, off, len)
             }
@@ -251,8 +318,8 @@ object Audio {
                 while (o >= 0) {
                     val out = c.getOutputBuffer(o)
                     if (out != null && info.size > 0) {
-                        val w = track.write(out, info.size, AudioTrack.WRITE_BLOCKING)
-                        if (w > 0) playout.wrote(w / frameBytes)
+                        // 系统每次从 out 现在的位置接着取，自己往后挪
+                        feed.push(info.size, frameBytes) { track.write(out, info.size - it, AudioTrack.WRITE_NON_BLOCKING) }
                     }
                     c.releaseOutputBuffer(o, false)
                     o = c.dequeueOutputBuffer(info, 0)
@@ -280,11 +347,13 @@ object Audio {
 
 /**
  * 一路音频的麦克风上行：录音、按这一路的格式编码、交给投屏发出去。自己一个线程，这一路关了就退出。
- * 手机的声音先到了再开始录；半秒还没到也开始（通话、Siri 一开始手机那头可能没有声音）。
+ * 手机的声音到了、车机的麦克风也归我们了再开始录；半秒还没等齐也开始（通话、Siri 一开始手机那头可能没有声音）。
  */
 class Mic(private val air: AirPlay, private val id: Int, private val format: Int, private val frames: Int) : Thread("mic") {
     @Volatile
     private var heard = false
+
+    private var granted = false
 
     @Volatile
     private var quit = false
@@ -298,6 +367,14 @@ class Mic(private val air: AirPlay, private val id: Int, private val format: Int
         }
     }
 
+    /** 车机把麦克风给我们了（[Route] 要来的）。 */
+    fun granted() {
+        synchronized(this) {
+            granted = true
+            (this as Object).notifyAll()
+        }
+    }
+
     fun quit() {
         synchronized(this) {
             quit = true
@@ -307,7 +384,13 @@ class Mic(private val air: AirPlay, private val id: Int, private val format: Int
 
     override fun run() {
         synchronized(this) {
-            if (!heard && !quit) (this as Object).wait(500)
+            val end = SystemClock.uptimeMillis() + 500
+            while (!(heard && granted) && !quit) {
+                val left = end - SystemClock.uptimeMillis()
+                if (left <= 0) break
+                (this as Object).wait(left)
+            }
+            if (!granted && !quit) Logs.warn("车机还没把麦克风给我们，先录着")
         }
         if (quit) return
         val opus = Info.codec(format) == Info.OPUS
