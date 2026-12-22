@@ -221,35 +221,6 @@ class AirPlayTest {
         opus.encoderFree(enc); opus.decoderFree(dec)
     }
 
-    @Test
-    fun nudgeAsksThePhoneToConnect() {
-        native()
-        val air = AirPlay(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 300, 60, null, "Toyota"), identity(), Store(), Car(), { ByteArray(it) }, Car())
-        for (status in arrayOf("HTTP/1.1 200 OK", "HTTP/1.1 204 No Content", "HTTP/1.1 503 Busy", "")) {
-            val phone = java.net.ServerSocket(0, 1, local)
-            val seen = LinkedBlockingQueue<String>()
-            val t = Thread {
-                phone.accept().use { c ->
-                    val buf = ByteArray(1024); var n = 0
-                    while (!String(buf, 0, n).endsWith("\r\n\r\n")) n += c.getInputStream().read(buf, n, buf.size - n)
-                    seen.add(String(buf, 0, n))
-                    if (status.isNotEmpty()) c.getOutputStream().write((status + "\r\n\r\n").toByteArray())
-                }
-            }
-            t.start()
-            assertEquals(status, status.startsWith("HTTP/1.1 2"), air.nudge(local, phone.localPort))
-            assertEquals(
-                "GET /ctrl-int/1/connect HTTP/1.1\r\nHost: 127.0.0.1:${phone.localPort}\r\nUser-Agent: AirPlay/950.7.1\r\n" +
-                    "AirPlay-Receiver-Device-ID: ${identity().deviceId.replace(":", "")}\r\nConnection: close\r\n\r\n",
-                seen.poll(5, TimeUnit.SECONDS),
-            )
-            t.join(5000); phone.close()
-        }
-        // 手机那头没有人在听
-        val dead = java.net.ServerSocket(0, 1, local); val port = dead.localPort; dead.close()
-        assertFalse(air.nudge(local, port, 500))
-    }
-
     // ---------------------------------------------------------------- 整个会话
 
     private class Car : AirPlay.Host, Iap2Session.Auth {
@@ -392,7 +363,6 @@ class AirPlayTest {
             assertEquals("Toyota", info["name"]); assertEquals("Camry", info["model"]); assertEquals("Toyota", info["manufacturer"])
             assertEquals(id.deviceId, info["deviceID"])
             assertEquals(0x615653AEE2L, info["features"])
-            assertEquals("0x5653aee2,0x61", Info.featuresText())
             assertEquals("Toyota", info["oemIconLabel"]); assertEquals(true, info["oemIconVisible"])
             // 音频：通话带 Opus 和单声道 PCM，音乐是 48 kHz 的 AAC
             val formats = info["audioFormats"] as List<*>

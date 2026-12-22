@@ -254,7 +254,7 @@ class Iap2Test {
         assertFalse(Iap2Reader().reset(bad, 0, bad.size).next())
         val short = hex("00 04 00 03")
         val rs = Iap2Reader().reset(short, 0, short.size)
-        assertTrue(rs.next()); assertEquals(0, rs.u8()); assertEquals(0L, rs.u64()); assertEquals("", rs.str())
+        assertTrue(rs.next()); assertEquals(0, rs.u8()); assertEquals("", rs.str())
     }
 
     // ---------------------------------------------------------------- 整个流程

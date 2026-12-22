@@ -159,7 +159,6 @@ class Iap2Reader {
     fun u8(): Int = if (size >= 1) be(at, 1).toInt() else 0
     fun u16(): Int = if (size >= 2) be(at, 2).toInt() else 0
     fun u32(): Long = if (size >= 4) be(at, 4) else 0
-    fun u64(): Long = if (size >= 8) be(at, 8) else 0
 
     /** 当作一串 16 位数时的个数和第 i 个。 */
     val count16: Int get() = size / 2

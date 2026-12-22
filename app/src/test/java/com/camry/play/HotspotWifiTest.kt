@@ -62,9 +62,15 @@ class HotspotWifiTest {
         Hotspot.retry(false)
         settle()
         assertTrue("好好的不动它", Hotspot.up && Hotspot.started)
+        // Wi-Fi 还没开好：旧的先收掉，新的等它开好才起
+        shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_ENABLING)
+        f("dhcpState").set(null, "+在跑")
         Hotspot.retry(true)
         assertFalse(Hotspot.up || Hotspot.started)
         settle()
+        assertEquals("旧的那一套先收掉", "-已停", Hotspot.dhcpState)
+        assertEquals("", Hotspot.problem)
+        turn(WifiManager.WIFI_STATE_ENABLED)
         assertTrue("真的去重起了：" + Hotspot.problem, Hotspot.problem.startsWith("root 通道用不了"))
         assertFalse(f("stale").getBoolean(null))
     }

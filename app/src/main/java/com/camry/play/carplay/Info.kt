@@ -84,13 +84,6 @@ object Info {
         return m
     }
 
-    /** mDNS 里 features 的写法：低 32 位，高 32 位不是 0 时再跟一个。 */
-    fun featuresText(): String {
-        val low = "0x" + java.lang.Long.toHexString(FEATURES and 0xffffffffL)
-        val high = FEATURES ushr 32
-        return if (high == 0L) low else low + ",0x" + java.lang.Long.toHexString(high)
-    }
-
     fun build(c: Config, id: Identity): ByteArray {
         val area = linkedMapOf<String, Any?>("widthPixels" to c.width, "heightPixels" to c.height, "originXPixels" to 0, "originYPixels" to 0)
         val view = LinkedHashMap(area)

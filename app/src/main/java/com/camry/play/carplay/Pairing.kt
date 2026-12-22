@@ -5,7 +5,7 @@ import java.security.MessageDigest
 
 /** 车机这一头的长期身份：一对签名密钥和一个配对号。第一次用时生成，之后不变，手机靠它认出这台车机。 */
 class Identity(val publicKey: ByteArray, val privateKey: ByteArray, val pairingId: String) {
-    /** 写成 MAC 样子的设备号：由公钥算出来，所以也不变。mDNS、设备信息、iAP2 里报的都是它。 */
+    /** 写成 MAC 样子的设备号：由公钥算出来，所以也不变。设备信息、iAP2 里报的都是它。 */
     val deviceId: String
 
     /** 公钥的十六进制写法（小写）。 */
@@ -88,7 +88,6 @@ class Pairing(private val id: Identity, private val store: PairStore, private va
     private var pending: ByteArray? = null
 
     private companion object {
-        const val METHOD = 0
         const val IDENTIFIER = 1
         const val SALT = 2
         const val PUBLIC = 3

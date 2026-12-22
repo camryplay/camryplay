@@ -288,8 +288,6 @@ class MainActivity : Activity() {
         closeOverlay()
     }
 
-    val projecting: Boolean get() = projection.active
-
     /** 在最上面盖一层面板。主题切换时会按 [make] 重新搭一遍。 */
     fun openOverlay(make: (MainActivity) -> View) {
         overlay?.let { root.removeView(it) }

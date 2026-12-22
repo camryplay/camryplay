@@ -101,6 +101,13 @@ class HotspotTest {
         for (c in listOf(Hotspot.STALE, Hotspot.SERVE, Hotspot.STOP)) assertTrue(c, c.contains(Hotspot.RESUME))
     }
 
+    /** 建网卡时停扫描，起 hostapd 之前放开：忘了停会撞上，忘了放开它起不来。 */
+    @Test
+    fun nothingScansWhileTheHotspotStarts() {
+        assertTrue(Hotspot.IFACE_UP.contains(Hotspot.QUIET))
+        assertTrue(Hotspot.HOSTAPD.indexOf(Hotspot.RESUME) in 0 until Hotspot.HOSTAPD.indexOf("/hostapd -B"))
+    }
+
     @Test
     fun rootCommandsCarryNothingFromOutside() {
         // 热点名和密码只进配置文件；命令是固定的那几条，里面只有写死的路径和数字

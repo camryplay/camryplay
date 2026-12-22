@@ -84,8 +84,12 @@ object Hotspot {
      * 已经有了（上次留下的 bcm1，或者建了还没改名的）就接着用，绝不再建第二块。
      * 地址用 wlan0 的地址改掉第一段（02 开头是「本地自定」的地址），每台车机不一样，也不会和 wlan0 撞。
      * 要系统 Wi-Fi 开着（wlan0 在）才建得出来。
+     *
+     * 从这一步起先不让芯片开始新的扫描，[HOSTAPD] 里再放开：40 MHz 的热点开播前 hostapd 要自己先扫一遍邻居，
+     * 撞上车机的扫描（每 16 秒一次，每次一秒左右）就晚两三秒才开播，手机那时已经找过一遍、没找到。
+     * 正在扫描的话，停扫描这条命令会等它扫完才返回（实测），不用另外等。
      */
-    internal const val IFACE_UP = "[ -e $NET/wlan0 ] || exit 1; if [ ! -e $NET/$IFACE ]; then N=; for f in $NET/wl0.*; do [ -e \$f ] && N=\${f##*/}; done; " +
+    internal const val IFACE_UP = "[ -e $NET/wlan0 ] || exit 1; $QUIET; if [ ! -e $NET/$IFACE ]; then N=; for f in $NET/wl0.*; do [ -e \$f ] && N=\${f##*/}; done; " +
         "if [ -z \"\$N\" ]; then /system/bin/wl -i wlan0 interface_create ap > /dev/null 2>&1; " +
         "i=0; while [ -z \"\$N\" ] && [ \$i -lt 20 ]; do sleep 0.1; i=$((i+1)); for f in $NET/wl0.*; do [ -e \$f ] && N=\${f##*/}; done; done; fi; " +
         "[ -n \"\$N\" ] || exit 1; ip link set \$N down; ip link set \$N name $IFACE || exit 1; fi; " +
@@ -94,9 +98,10 @@ object Hotspot {
     /**
      * hostapd 自己转到后台。它一启动就把自己降成 wifi 用户，读不了 app 的私有文件，所以先把配置抄进一个
      * 只有 wifi 用户能进的子目录（还在 app 自己的目录里，别的应用读不到密码）。它的输出进系统日志，不进文件。
+     * 芯片停着扫描的话它起不来，所以先放开。
      */
-    internal const val HOSTAPD = "cd $RUN && mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
-        "/system/bin/hw/hostapd -B -P $RUN/ap/hostapd.pid $RUN/ap/hostapd.conf > /dev/null 2>&1"
+    internal const val HOSTAPD = "cd $RUN && mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && { $RESUME; " +
+        "/system/bin/hw/hostapd -B -P $RUN/ap/hostapd.pid $RUN/ap/hostapd.conf > /dev/null 2>&1; }"
 
     /**
      * 配地址；在系统的路由里把这块网卡登记成本地网络，不然回给手机的包会被送去 4G；
@@ -295,7 +300,7 @@ object Hotspot {
         }
     }
 
-    /** 调试页用。hostapd 转到后台以后才真正开始广播，所以这里再看一眼网卡是不是真的通了。 */
+    /** 调试页用。起来以后也可能出故障，所以再看一眼网卡是不是还通着。 */
     fun check(): String = try {
         if (up && File("/sys/class/net/$IFACE/operstate").readText().trim() != "up") "-网卡没有在广播" else state
     } catch (e: IOException) {

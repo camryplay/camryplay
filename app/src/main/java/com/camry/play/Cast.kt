@@ -115,7 +115,6 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         }
         air = a
         Logs.core("投屏已就绪，端口 $PORT，设备号 ${id.deviceId}")
-        Mdns.start(app, a, id, Link.CAR_NAME)
         // 证书先读出来留着（要半秒多），手机连上来的时候就不用等
         Chip.warm()
     }
@@ -218,7 +217,6 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             "disableBluetooth" -> {
                 Logs.core("手机要求放开蓝牙，改用投屏隧道")
                 Bluetooth.release()
-                Bluetooth.part()
             }
             else -> Logs.v { "手机命令 $type" }
         }
@@ -345,6 +343,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     override fun onFirstFrame(shown: Boolean) {
+        // 等出了画面才断开蓝牙电话：断开那一下蓝牙很忙，早做的话画面要晚半秒（实测）
+        Bluetooth.part()
         main.post {
             val now = SystemClock.uptimeMillis()
             if (Session.state == Session.CONNECTING) {

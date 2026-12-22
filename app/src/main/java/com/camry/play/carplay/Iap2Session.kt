@@ -23,7 +23,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         val address: String,
         /** 投屏监听的 TCP 端口。 */
         val port: Int,
-        /** 投屏这一侧的设备号（写成 MAC 的样子）和公钥（十六进制），和 mDNS 里广播的一致。 */
+        /** 投屏这一侧的设备号（写成 MAC 的样子）和公钥（十六进制），和设备信息里报的一致。 */
         val deviceId: String,
         val publicKey: String,
         /** 是不是跑在投屏隧道里。 */

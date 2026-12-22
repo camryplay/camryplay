@@ -144,39 +144,6 @@ class AirPlay(
         session?.end(reason)
     }
 
-    /**
-     * 叫手机来连我们：往手机的控制端口发一个请求。手机答 2xx 返回 true。
-     * 会阻塞（连接、读应答各最多 [timeout] 毫秒），不要在主线程调。
-     */
-    fun nudge(address: InetAddress, port: Int, timeout: Int = 2000): Boolean {
-        val s = Socket()
-        try {
-            s.connect(java.net.InetSocketAddress(address, port), timeout)
-            s.soTimeout = timeout
-            val host = address.hostAddress ?: return false
-            val text = "GET /ctrl-int/1/connect HTTP/1.1\r\nHost: " + (if (host.indexOf(':') >= 0) "[" + host.substringBefore('%') + "]" else host) + ":" + port +
-                "\r\nUser-Agent: AirPlay/" + Info.SOURCE_VERSION + "\r\nAirPlay-Receiver-Device-ID: " + id.deviceId.replace(":", "") +
-                "\r\nConnection: close\r\n\r\n"
-            s.getOutputStream().write(text.toByteArray(Charsets.US_ASCII))
-            val line = ByteArray(64)
-            var n = 0
-            val input = s.getInputStream()
-            while (n < line.size) {
-                val b = input.read()
-                if (b < 0 || b == 10) break
-                line[n++] = b.toByte()
-            }
-            // "HTTP/1.1 200 OK"：状态码的第一位是 2
-            val status = String(line, 0, n, Charsets.US_ASCII)
-            val at = status.indexOf(' ')
-            return at > 0 && at + 1 < status.length && status[at + 1] == '2'
-        } catch (e: IOException) {
-            return false
-        } finally {
-            quiet { s.close() }
-        }
-    }
-
     fun nightMode(on: Boolean) {
         night = on
         session?.command("setNightMode", mapOf("nightMode" to on))
