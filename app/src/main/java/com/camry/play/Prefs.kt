@@ -54,6 +54,13 @@ object Prefs {
         return v
     }
 
+    /** 上次投屏的那台手机的蓝牙地址，还没有过是空的。 */
+    var lastPhone: String
+        get() = sp.getString("last_phone", null) ?: ""
+        set(v) {
+            if (v != lastPhone) sp.edit().putString("last_phone", v).apply()
+        }
+
     /** 上一次完整连接的四段用时（毫秒），重启后还在。 */
     fun loadTimes(out: IntArray) {
         for (i in out.indices) out[i] = sp.getInt("time$i", 0)

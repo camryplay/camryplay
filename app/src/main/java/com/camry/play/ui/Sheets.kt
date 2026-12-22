@@ -11,6 +11,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
+import com.camry.play.Bluetooth
 import com.camry.play.Cast
 import com.camry.play.Link
 import com.camry.play.Logs
@@ -88,7 +89,9 @@ fun pairSheet(a: MainActivity): View {
     body.line()
     val name = a.row()
     name.add(a.label("车机名称", 22, c.mu), 0, WRAP, 1f)
-    name.add(a.label(Link.CAR_NAME, 30, weight = 500))
+    val value = a.label("", 30, weight = 500)
+    Bluetooth.name { value.text = it.ifEmpty { "读不到，蓝牙还没准备好" } }
+    name.add(value)
     body.add(name, MATCH, 84)
     body.line()
     val code = a.row()

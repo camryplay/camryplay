@@ -1,0 +1,387 @@
+package com.camry.play
+
+import android.app.Application
+import android.os.Binder
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Parcel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.time.Duration
+
+/** 蓝牙服务半路死掉、串口连接没有结果这些时候，还能不能恢复过来。照 1.000132 那台车机的日志写的。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [25], application = Application::class)   // 不用 App：它自己会启动一遍 Bluetooth，两个线程抢
+class BluetoothTest {
+    private val app = RuntimeEnvironment.getApplication()
+
+    /** 假的蓝牙服务进程。重启就是换一个新的。手机的设定存在车机的数据库里，重启也还在，所以不放在这里面。 */
+    private inner class Daemon(val library: Boolean = true) : Binder() {
+        var client: IBinder? = null
+        var phone = 0                       // 电话那一路连着的手机
+        var loaded = library                // 配对表读出来了没有
+
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            data.enforceInterface("jp.pioneer.ceam.Blueforce.manage")
+            val r = reply!!
+            fun known(dev: Int) = loaded && settings.containsKey(dev)
+            when (code) {
+                1 -> {
+                    data.readInt()
+                    client = data.readStrongBinder()
+                    r.writeInt(0)
+                }
+                13 -> if (library) { r.writeInt(0); string(r, "Car MultiMedia") } else r.writeInt(-115)
+                16 -> if (library) { r.writeInt(0); string(r, "02:00:00:00:00:01") } else r.writeInt(-115)
+                27 -> if (phone > 0) { r.writeInt(0); r.writeInt(phone) } else r.writeInt(-108)
+                63 -> { calls.add(data.readInt()); r.writeInt(0) }
+                65 -> { r.writeInt(0); r.writeInt(if (data.readInt() == phone) 1 else 0) }
+                74, 75 -> data.readInt().let { if (known(it)) { r.writeInt(0); string(r, "02:00:00:00:00:0${it % 10}") } else r.writeInt(-109) }
+                81 -> data.readInt().let { if (known(it)) { r.writeInt(0); r.writeInt(settings[it]!!) } else r.writeInt(-109) }
+                133 -> {
+                    dials++
+                    r.writeInt(if (settings[phone]!! and 0xf0 != 0) 0 else -109)
+                }
+                134 -> { r.writeInt(0); r.writeInt(0) }
+                157 -> when (data.readInt()) {
+                    104 -> r.writeInt(1)
+                    100 -> settings[data.readInt()] = data.readInt()
+                }
+                else -> r.writeInt(-1)
+            }
+            return true
+        }
+
+        fun tell(msg: Int, vararg n: Int) {
+            val data = Parcel.obtain()
+            data.writeInterfaceToken("jp.pioneer.ceam.Bluenotify.manage")
+            data.writeInt(msg)
+            for (v in n) data.writeInt(v)
+            client!!.transact(if (n.size == 5) 4 else n.size, data, null, IBinder.FLAG_ONEWAY)
+            data.recycle()
+            settle()
+        }
+
+        fun phoneUp(dev: Int) {
+            phone = dev
+            tell(0xcf, dev, 0, 1, 1, 1)
+        }
+
+        fun phoneDown(dev: Int) {
+            phone = 0
+            tell(0xd1, dev, -108, 1, 0, 1)
+        }
+
+        private fun string(p: Parcel, s: String) {
+            p.writeInt(s.length)
+            val b = s.toByteArray().copyOf((s.length + 4) / 4 * 4)
+            for (i in b.indices step 4) p.writeInt((0 until 4).fold(0) { w, k -> w or (b[i + k].toInt() and 0xff shl 8 * k) })
+        }
+    }
+
+    private val settings = HashMap<Int, Int>()
+    private var dials = 0
+    private val calls = ArrayList<Int>()        // 叫车机去连过的手机
+    private var daemon: Daemon? = null
+    private val undo get() = Undo.of(app).noted(Undo.PROFILES)
+    private lateinit var bt: Looper
+
+    private fun field(name: String) = Bluetooth::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+    private fun settle(ms: Long = 0) {
+        shadowOf(bt).idleFor(Duration.ofMillis(ms))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun die(next: Daemon) {
+        daemon = null
+        Bluetooth.binderDied()
+        settle()
+        daemon = next
+        settle(1000)
+    }
+
+    /** Bluetooth 整个进程只有一个：它的线程停干净了才能开始下一个测试。 */
+    @After
+    fun stop() {
+        val t = (field("bt").get(null) as Handler?)?.looper ?: return
+        t.quit()
+        t.thread.join()
+    }
+
+    @Before
+    fun start() {
+        stop()
+        Prefs.init(app)
+        Prefs[Prefs.AUTO_CONNECT] = 1
+        Prefs.lastPhone = ""
+        for (f in arrayOf("dialing", "again", "wary", "registered")) field(f).setBoolean(null, false)
+        field("dialedAt").setLong(null, Long.MIN_VALUE / 2)
+        field("near").setInt(null, 0)
+        field("calling").setInt(null, 0)
+        field("port").setInt(null, -1)
+        field("retries").setInt(null, 0)
+        Undo.of(app).done(Undo.PROFILES)
+        Session.end()
+        Hotspot::class.java.getDeclaredField("up").apply { isAccessible = true }.setBoolean(null, true)
+        settings[4] = 3
+        settings[5] = 3
+        daemon = Daemon()
+        Bluetooth.outside = object : Bluetooth.Outside {
+            override fun service(): IBinder? = daemon
+            override fun root(cmd: String): String? {
+                assertEquals(Bluetooth.REGISTER, cmd)
+                File(app.filesDir, "run/btreg.txt").writeText(if (daemon!!.library) "ok 补登记了\n" else "no 蓝牙库还没初始化\n")
+                return null
+            }
+        }
+        Bluetooth.start(app)
+        bt = (field("bt").get(null) as Handler).looper
+        settle()
+    }
+
+    @Test
+    fun recoversAfterTheServiceDiesWhileDialing() {
+        daemon!!.phoneUp(4)
+        assertEquals(1, dials)
+        assertEquals(0x83, settings[4])
+        assertEquals(4 shl 8 or 3, undo)
+
+        // 服务死了，回来时蓝牙库还没初始化：补登记补不上，设定也读不到，但记录不能丢
+        val back = Daemon(library = false)
+        die(back)
+        assertEquals(Session.FAILED, Session.state)
+        assertTrue(back.client != null)
+        assertEquals(4 shl 8 or 3, undo)
+        assertTrue(Bluetooth.state.startsWith("-"))
+
+        // 又死一次，这回起来了，手机自己连回来：不自动去连，但把设定改回去
+        val up = Daemon()
+        die(up)
+        up.phoneUp(4)
+        assertEquals(1, dials)
+        assertEquals(3, settings[4])
+        assertEquals(-1, undo)
+
+        // 用户点了重试：真的去连
+        Bluetooth.connect("")
+        settle()
+        assertEquals(2, dials)
+    }
+
+    @Test
+    fun registersRightBeforeDialingIfItCouldNotEarlier() {
+        val slow = Daemon(library = false)
+        die(slow)
+        assertTrue(Bluetooth.state.startsWith("-"))
+        // 同一个进程，蓝牙库后来初始化好了
+        slow.loaded = true
+        Bluetooth.outside = object : Bluetooth.Outside {
+            override fun service(): IBinder? = slow
+            override fun root(cmd: String): String? {
+                assertEquals(0, dials)
+                File(app.filesDir, "run/btreg.txt").writeText("ok 补登记了\n")
+                return null
+            }
+        }
+        slow.phoneUp(4)
+        assertEquals("+串口回调已登记", Bluetooth.state)
+        assertEquals(1, dials)
+    }
+
+    @Test
+    fun givesUpWaitingAndSaysSo() {
+        daemon!!.phoneUp(4)
+        settle(9000)
+        Bluetooth.connect("")
+        settle()
+        assertEquals("还在等的时候不重复发起", 1, dials)
+        settle(1000)
+        assertEquals(Session.FAILED, Session.state)
+        assertEquals(3, settings[4])
+        assertEquals(-1, undo)
+        Bluetooth.connect("")
+        settle()
+        assertEquals(2, dials)
+    }
+
+    @Test
+    fun phoneLeavingEndsTheWait() {
+        daemon!!.phoneUp(4)
+        daemon!!.phoneDown(4)
+        assertEquals(Session.FAILED, Session.state)
+        // 之后服务也死了：算在这次连接头上，手机回来不自动连
+        val up = Daemon()
+        die(up)
+        up.phoneUp(4)
+        assertEquals(1, dials)
+    }
+
+    /** 手机不在旁边时车机每 10 秒自己去连一次，没连上也发 0xcf；手机回来时先连上音乐，几秒后才连上电话。 */
+    @Test
+    fun connectsWhenThePhoneComesBackAfterFailedAttempts() {
+        repeat(3) { daemon!!.tell(0xcf, 5, -108, 0, 0, 0) }
+        daemon!!.tell(0xcf, 5, 0, 0, 0, 1)
+        assertEquals(0, dials)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
+        // 我们改它的设定招来的那条：不能再连一遍
+        settle(10_000)
+        daemon!!.tell(0xcf, 5, 0, 0, 1, 1)
+        assertEquals(1, dials)
+        // 走开再回来，还是这台手机
+        daemon!!.phoneDown(5)
+        daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        daemon!!.phoneUp(5)
+        assertEquals(2, dials)
+    }
+
+    @Test
+    fun readsTheNameThePhoneSees() {
+        var name = ""
+        Bluetooth.name { name = it }
+        settle()
+        assertEquals("Car MultiMedia", name)
+        die(Daemon(library = false))
+        Bluetooth.name { name = it }
+        settle()
+        assertEquals("", name)
+    }
+
+    /** 点了连接（空地址就是主页那个按钮）。 */
+    private fun press(address: String = "") {
+        Bluetooth.connect(address)
+        settle()
+    }
+
+    @Test
+    fun theButtonCallsTheLastPhoneAndGoesOn() {
+        // 上次用的是 5 号；「自动连接」关着
+        daemon!!.phoneUp(5)
+        daemon!!.tell(0x1f6, 0, 0, 0)
+        daemon!!.phoneDown(5)
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        Session.end()
+        dials = 0
+        press()
+        assertEquals(listOf(5), calls)
+        assertEquals(Session.CONNECTING, Session.state)
+        press()
+        assertEquals("车机还在连，不重复叫", listOf(5), calls)
+        // 先连上音乐，还不算；电话连上了才接着连串口
+        daemon!!.tell(0xcf, 5, 0, 0, 0, 1)
+        assertEquals(0, dials)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
+        settle(30_000)
+        assertEquals(listOf(5), calls)
+    }
+
+    @Test
+    fun saysSoWhenThePhoneIsNotFound() {
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        Prefs.lastPhone = "02:00:00:00:00:04"
+        press()
+        daemon!!.tell(0xcf, 4, -108, 0, 0, 0)
+        assertEquals(Session.FAILED, Session.state)
+        // 点的那次已经结束了：手机后来自己连上，关着「自动连接」就不能进投屏
+        daemon!!.phoneUp(4)
+        assertEquals(0, dials)
+        assertEquals(Session.FAILED, Session.state)
+        // 一直没有通知也不会干等
+        daemon!!.phoneDown(4)
+        press()
+        assertEquals(Session.CONNECTING, Session.state)
+        settle(30_000)
+        assertEquals(Session.FAILED, Session.state)
+    }
+
+    @Test
+    fun cancellingForgetsTheCall() {
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        Prefs.lastPhone = "02:00:00:00:00:04"
+        press()
+        Link.cancel()
+        settle(30_000)
+        assertEquals(Session.IDLE, Session.state)
+        daemon!!.phoneUp(4)
+        assertEquals(0, dials)
+    }
+
+    @Test
+    fun theButtonUsesThePhoneThatIsHereFirst() {
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        Prefs.lastPhone = "02:00:00:00:00:04"
+        daemon!!.phoneUp(5)
+        press()
+        assertEquals(1, dials)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun withoutARecordItOnlyGuessesWhenThereIsOnePhone() {
+        press()
+        assertTrue("配对了两台，不知道连哪台", calls.isEmpty())
+        assertEquals(Session.FAILED, Session.state)
+        settings.remove(4)
+        settings[35] = 3                        // 同一台手机的别名不算另一台
+        press()
+        assertEquals(listOf(5), calls)
+    }
+
+    @Test
+    fun anotherPhoneArrivingDoesNotGiveBackMidDial() {
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        daemon!!.phoneUp(4)
+        assertEquals(0, dials)
+        Bluetooth.connect("")
+        settle()
+        daemon!!.phoneUp(5)
+        assertEquals("串口没断不能改回去", 0x83, settings[4])
+        settle(10_000)
+        assertEquals(3, settings[4])
+        assertEquals(-1, undo)
+    }
+
+    @Test
+    fun paysBackTheOldPhoneBeforeBorrowingFromANewOne() {
+        settings[4] = 0x83
+        Undo.of(app).note(Undo.PROFILES, 4 shl 8 or 3)
+        daemon!!.phoneUp(5)
+        assertEquals(3, settings[4])
+        assertEquals(0x83, settings[5])
+        assertEquals(5 shl 8 or 3, undo)
+    }
+
+    @Test
+    fun aServiceDeathNotCausedByUsKeepsAutoConnect() {
+        val up = Daemon()
+        die(up)
+        up.phoneUp(4)
+        assertEquals(1, dials)
+        assertEquals(Session.IDLE, Session.state)
+    }
+
+    @Test
+    fun forgetsTheRecordOnlyWhenThePhoneIsReallyGone() {
+        daemon!!.phoneUp(4)
+        settings.remove(4)
+        val up = Daemon()
+        up.loaded = false
+        die(up)
+        assertEquals("配对表还没读出来，不能当成手机没了", 4 shl 8 or 3, undo)
+        up.loaded = true
+        up.phoneUp(5)
+        assertEquals("5 号还在、4 号没了", -1, undo)
+    }
+}

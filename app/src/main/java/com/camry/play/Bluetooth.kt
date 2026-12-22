@@ -34,6 +34,16 @@ internal object Bluetooth : IBinder.DeathRecipient {
     /** 外面的东西，测试时换成假的。 */
     internal interface Outside {
         fun root(cmd: String): String?
+        fun service(): IBinder?
+    }
+
+    internal var outside: Outside = object : Outside {
+        override fun root(cmd: String) = Root.run(cmd)
+        override fun service(): IBinder? = try {
+            Class.forName("android.os.ServiceManager").getMethod("checkService", String::class.java).invoke(null, SERVICE) as? IBinder
+        } catch (e: Exception) {
+            null
+        }
     }
 
     /** 给调试页看：第一个字符 + 正常、- 异常、? 还没做。 */
@@ -43,6 +53,9 @@ internal object Bluetooth : IBinder.DeathRecipient {
     private lateinit var app: Context
     private var service: IBinder? = null
     private var retries = 0
+
+    /** 现在这个蓝牙服务进程里，串口回调补登记上了没有。 */
+    private var registered = false
 
     /** app 启动时在主线程调一次。 */
     fun start(context: Context) {
@@ -54,7 +67,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
 
     /** 找到蓝牙服务，补登记，盯着它是不是重启了。 */
     private fun attach() {
-        val s = find()
+        val s = outside.service()
         if (s == null) {
             // 蓝牙服务刚重启时会有一小会儿找不到：隔一会儿再找，找几次就不找了
             state = "-找不到蓝牙服务"
@@ -69,16 +82,19 @@ internal object Bluetooth : IBinder.DeathRecipient {
             bt?.postDelayed(::attach, 1000)
             return
         }
-        val problem = register(File(app.filesDir, "run"), object : Outside {
-            override fun root(cmd: String) = Root.run(cmd)
-        })
-        if (problem != null) {
-            state = "-$problem"
-            Logs.warn("蓝牙串口用不了：$problem")
-            return
-        }
-        state = "+串口回调已登记"
-        join(s)
+        // 服务刚重启时它的蓝牙库还没初始化，这时补不上：照样去当它的客户端等通知，连串口之前再补（[dialNow]）
+        val problem = enlist()
+        if (problem != null) Logs.warn("蓝牙串口回调还没补上：$problem")
+        join()
+    }
+
+    /** 补登记。登记过了就什么都不做。null 是登记在了，否则是原因。 */
+    private fun enlist(): String? {
+        if (registered) return null
+        val problem = register(File(app.filesDir, "run"), outside)
+        registered = problem == null
+        state = if (problem == null) "+串口回调已登记" else "-$problem"
+        return problem
     }
 
     // ---------------------------------------------------------------- 和蓝牙服务说话
@@ -92,6 +108,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
 
     // 调用编号。照蓝牙服务实际分发的编号写，挨着的编号里有清空配对、重置蓝牙这类调用，不能凭规律推。
     private const val JOIN = 1
+    private const val NAME = 13                 // 12 是改名、14 是改配对码
     private const val ADDRESS = 16
     private const val HANDSFREE_DEVICE = 27
     private const val SPP_CONNECTED = 53
@@ -241,15 +258,17 @@ internal object Bluetooth : IBinder.DeathRecipient {
     }
 
     /** 把我们登记成蓝牙服务的一个客户端，然后看一眼现在的状态。 */
-    private fun join(s: IBinder) {
+    private fun join() {
         val ret = call(JOIN, { it.writeInt(Process.myPid()); it.writeStrongBinder(notify); it.writeInt(CLIENT) }) {}
         if (ret != 0) {
             state = "-蓝牙服务不收我们（$ret）"
             Logs.warn("登记成蓝牙服务的客户端没成功：$ret")
             return
         }
-        Cast.bluetooth = text(ADDRESS)
+        address()
         Logs.core("蓝牙已接上，车机地址 ${Cast.bluetooth}")
+        // 蓝牙库还没初始化时什么都问不到，等它起来以后的通知
+        if (!registered) return
         look()
         // 上次没来得及收的：还连着的串口、没改回去的设定
         var closing = false
@@ -264,10 +283,24 @@ internal object Bluetooth : IBinder.DeathRecipient {
         near = maxOf(number(HANDSFREE_DEVICE), 0)
         if (near <= 0 || !Prefs.on(Prefs.AUTO_CONNECT)) return
         if (closing) {
-            dialing = true
+            dialing(true)
             again = true
         } else {
             dial(false)
+        }
+    }
+
+    /** 读一遍车机的蓝牙地址。蓝牙还没起来时读不到，留着原来的。 */
+    private fun address() {
+        val a = text(ADDRESS)
+        if (a.isNotEmpty()) Cast.bluetooth = a
+    }
+
+    /** 读车机的蓝牙名，也就是手机搜到的那个名字；读不到是空的。结果在主线程上给。哪条线程都能调。 */
+    fun name(done: (String) -> Unit) {
+        bt?.post {
+            val n = text(NAME)
+            main.post { done(n) }
         }
     }
 
@@ -314,23 +347,33 @@ internal object Bluetooth : IBinder.DeathRecipient {
     private fun event(msg: Int, n: IntArray, text: String, bytes: ByteArray?) {
         if (msg != DATA) Logs.v { "蓝牙通知 0x${Integer.toHexString(msg)}：${n.joinToString(" ")} $text" }
         when (msg) {
-            // 手机连上了车机（电话或音乐那一路）：这时去连它的串口
-            // 这条通知不只在手机刚连上时来：我们改它的服务设定也会招来一条。只认「从没连着变成连着」
-            DEVICE_UP -> if (n[0] != near) {
-                near = n[0]
-                phones()
-                if (Prefs.on(Prefs.AUTO_CONNECT)) dial(false)
+            // 手机连上了车机：这时去连它的串口
+            // 这条通知不只在这时来：车机自己去连手机没连上、只连上音乐那一路、我们改它的服务设定，都会来一条。
+            // 所以不看通知里的数，去问电话那一路现在连着谁，只认「从没连着变成连着」
+            DEVICE_UP -> {
+                val up = maxOf(number(HANDSFREE_DEVICE), 0)
+                // 用户点了叫车机去连的那台：连上了就接着连串口，关着「自动连接」也一样
+                val asked = up > 0 && up == calling
+                if (asked) calling(0)
+                if (up != near) {
+                    near = up
+                    phones()
+                    if (asked || Prefs.on(Prefs.AUTO_CONNECT)) dial(asked)
+                    else if (port < 0 && !dialing) giveBack()    // 串口没断不能改回去，改了就断不掉
+                }
+                if (calling > 0 && n[0] == calling && n[1] < 0) missed("没找到手机，看看它的蓝牙开了没有")
             }
             DEVICE_DOWN -> {
                 near = maxOf(number(HANDSFREE_DEVICE), 0)
                 phones()
+                if (dialing && near == 0) closed("手机的蓝牙断开了")
             }
             BONDS -> phones()
             // 串口连接的结果：第一个数是端口，第二个 0 是连上了，第三个是哪台手机
-            PORT_UP -> if (n[1] == 0) opened(n[0], n[2]) else closed("串口没连上（${n[1]}）")
+            PORT_UP -> if (n[1] == 0) opened(n[0], n[2]) else closed("手机没有接（${n[1]}）")
             PORT_DOWN -> if (again && port < 0 && n[0] == APPLE_PORT) {
                 again = false
-                dialing = false
+                dialing(false)
                 dial(false)
             } else if (n[0] == port) {
                 closed("串口断了")
@@ -350,7 +393,21 @@ internal object Bluetooth : IBinder.DeathRecipient {
     private val main = Handler(android.os.Looper.getMainLooper())
     private var port = -1
     private var session: Iap2Session? = null
+
+    /** 正在连串口（或者在等旧串口断开好接着连），结果还没来。只用 [dialing] 那个函数改。 */
     private var dialing = false
+
+    /** 上一次发起串口连接的时刻。 */
+    private var dialedAt = NEVER
+
+    /**
+     * 去连串口以后蓝牙服务跟着就死了：不再自动去连，直到用户自己点连接。
+     * 服务重启后手机往往会自己连回来，接着自动去连就可能一遍遍把它弄死，车机的蓝牙电话和音乐也跟着用不了。
+     */
+    private var wary = false
+
+    /** 用户点了连接，车机正在去连的那台手机的编号，没有是 0。只用 [calling] 那个函数改。 */
+    private var calling = 0
 
     /** 蓝牙连着车机的那台手机的编号，没有是 0。 */
     private var near = 0
@@ -365,6 +422,51 @@ internal object Bluetooth : IBinder.DeathRecipient {
         arm()
     }
 
+    private const val NEVER = Long.MIN_VALUE / 2
+
+    /** 串口连接的结果正常不到 1 秒就来，等这么久还没有就不等了。 */
+    private const val DIAL_MS = 10_000L
+
+    /** 连串口以后这么久以内蓝牙服务死了，就当是连串口引起的。 */
+    private const val BLAME_MS = 30_000L
+
+    private val late = Runnable { closed("等了 ${DIAL_MS / 1000} 秒没有结果") }
+
+    private fun dialing(on: Boolean) {
+        dialing = on
+        bt?.removeCallbacks(late)
+        if (on) bt?.postDelayed(late, DIAL_MS)
+    }
+
+    /** 车机去连手机，正常 10 秒左右就有连上或没连上的通知。万一没有，等这么久就不等了。 */
+    private const val CALL_MS = 30_000L
+
+    private val unanswered = Runnable { missed("没找到手机，看看它的蓝牙开了没有") }
+
+    private fun calling(dev: Int) {
+        calling = dev
+        bt?.removeCallbacks(unanswered)
+        if (dev > 0) bt?.postDelayed(unanswered, CALL_MS)
+    }
+
+    /** 用户点了连接，车机没连上手机。 */
+    private fun missed(why: String) {
+        if (calling == 0) return
+        calling(0)
+        Logs.warn("车机没连上手机的蓝牙：$why")
+        if (port < 0) tell(why)
+    }
+
+    /** 蓝牙这一步没连上，在界面上说一声。手机已经连上投屏或者过了这一步的时候不打扰。 */
+    private fun tell(why: String) {
+        val now = SystemClock.uptimeMillis()
+        main.post {
+            if (Session.state == Session.CONNECTED || Session.state == Session.CONNECTING && Session.stage > 0) return@post
+            if (Session.state != Session.CONNECTING) Session.begin("iPhone", now)
+            Session.fail("蓝牙连不上", why, now)
+        }
+    }
+
     /**
      * 让车机去连手机的 iAP2 串口。
      * 蓝牙服务只肯连「要用的服务」里带串口的手机，而手机配对后默认只有电话和音乐。
@@ -374,32 +476,39 @@ internal object Bluetooth : IBinder.DeathRecipient {
         // 用户点的不陪着等那条迟迟不断的旧串口
         if (asked && again) {
             again = false
-            dialing = false
+            dialing(false)
         }
-        if (port >= 0 || dialing) return
-        val why = dialNow()
+        if (port >= 0) return
+        if (dialing) {
+            Logs.v { "蓝牙：正在连串口，等它的结果" }
+            return
+        }
+        val why = if (wary && !asked) "上次连串口时蓝牙服务死了，等用户点连接" else dialNow()
         if (why == null) return
         Logs.v { "蓝牙：没去连串口，$why" }
+        giveBack()
         // 自己发现手机时连不了就算了；用户点的要让他看到为什么
-        if (!asked) return
-        val now = SystemClock.uptimeMillis()
-        main.post {
-            Session.begin("iPhone", now)
-            Session.fail("蓝牙连不上", why, now)
-        }
+        if (asked) tell(why)
     }
 
     /** 发起串口连接。发起了返回 null，没发起返回原因。 */
     private fun dialNow(): String? {
+        if (service == null) return "车机的蓝牙服务还没起来"
         // 热点没起来就把名称密码发给手机，手机找不到热点，要过好几秒才再找
         if (!Hotspot.up) return "热点还没起来"
         val dev = number(HANDSFREE_DEVICE)
         if (dev <= 0) return "手机的蓝牙还没连上车机"
         if (command(DEVICE_TYPE, dev) != APPLE) return "连着的不是 iPhone"
+        // 没登记上的话连上了也收不到结果和数据。手机都连着了，蓝牙库肯定初始化好了，刚才没补上的现在能补
+        enlist()?.let { return it }
+        address()
         val setting = number(DEVICE_SETTING, dev)
         if (setting < 0 || setting > 0xff) return "读不到这台手机的蓝牙设定"
+        dialedAt = SystemClock.uptimeMillis()
         if (setting and SERIAL_BITS == 0) {
             if (!BORROW) return "这台手机在车机里没开串口（设定 $setting）"
+            // 记录只有一条：先还清别的手机的。串口还连着时不能还，还了就断不掉
+            if (number(PORT_STATUS, APPLE_PORT) != CONNECTED) giveBack()
             if (!Undo.of(app).note(Undo.PROFILES, dev shl 8 or setting)) return "记不下要还原的设定"
             val r = command(CONNECT_PROFILE, dev, setting or SERIAL_BIT)
             Logs.v { "蓝牙：手机 $dev 要用的服务 $setting → ${setting or SERIAL_BIT}，结果 $r，现在是 ${number(DEVICE_SETTING, dev)}" }
@@ -409,17 +518,16 @@ internal object Bluetooth : IBinder.DeathRecipient {
             val r = call(PORT_DISCONNECT, { it.writeInt(APPLE_PORT) }) {}
             Logs.v { "蓝牙：串口还连着上次的，先断开，结果 $r" }
             if (r == 0) {
-                dialing = true
+                dialing(true)
                 again = true
                 return null
             }
         }
         val ret = call(PORT_CONNECT, { it.writeInt(APPLE_PORT) }) {}
         Logs.v { "蓝牙：发起串口连接，结果 $ret" }
-        dialing = ret == 0
-        if (dialing) return null
-        giveBack()
-        return "车机的蓝牙不肯连串口（$ret）"
+        if (ret != 0) return "车机的蓝牙不肯连串口（$ret）"
+        dialing(true)
+        return null
     }
 
     /** 配对过的手机重读一遍，交给界面。 */
@@ -439,37 +547,70 @@ internal object Bluetooth : IBinder.DeathRecipient {
         }
     }
 
-    /** 把改过的「要用的服务」改回原来的值。没改过就什么都不做。 */
+    /**
+     * 把改过的「要用的服务」改回原来的值。没改过就什么都不做。
+     * 看到它真是原来的值了才把记录擦掉。蓝牙没起来时读不到设定，记录留着，下次手机连上、下次启动时再改。
+     */
     private fun giveBack() {
         val undo = Undo.of(app)
         val v = undo.noted(Undo.PROFILES)
         if (v < 0) return
         val dev = v shr 8
-        val r = command(CONNECT_PROFILE, dev, v and 0xff)
-        val now = number(DEVICE_SETTING, dev)
-        Logs.v { "蓝牙：手机 $dev 要用的服务改回 ${v and 0xff}，结果 $r，现在是 $now" }
-        // 改回去了，或者这台手机已经不在配对表里（没有东西可改了）
-        if (now == (v and 0xff) || now == BROKEN || now < 0) undo.done(Undo.PROFILES) else Logs.warn("手机的蓝牙服务设定没改回去，下次启动再改")
+        val old = v and 0xff
+        var now = number(DEVICE_SETTING, dev)
+        if (now < 0) {
+            // 别的手机读得到、只有它读不到：它已经不在配对表里，没有东西可改了
+            if (text(DEVICE_ADDRESS, dev).isEmpty() && (1..DEVICES).any { text(DEVICE_ADDRESS, it).isNotEmpty() }) undo.done(Undo.PROFILES)
+            else Logs.v { "蓝牙：手机 $dev 的设定现在读不到，还没改回 $old" }
+            return
+        }
+        if (now != old) {
+            val r = command(CONNECT_PROFILE, dev, old)
+            now = number(DEVICE_SETTING, dev)
+            Logs.v { "蓝牙：手机 $dev 要用的服务改回 $old，结果 $r，现在是 $now" }
+        }
+        if (now == old) undo.done(Undo.PROFILES) else Logs.warn("手机的蓝牙服务设定没改回去，下次再改")
     }
 
     /**
-     * 界面上点了连接或重试。主线程上调。[address] 是要连的那台手机，空的是「现在蓝牙连着的那台」。
+     * 界面上点了连接或重试。主线程上调。[address] 是要连的那台手机，空的是「现在蓝牙连着的那台，没有就上次那台」。
      * 那台手机蓝牙还没连着车机时先让车机去连它，连上了（[DEVICE_UP]）再连串口。
      */
     fun connect(address: String) {
         bt?.post {
-            if (address.isNotEmpty()) {
+            wary = false
+            val to = address.ifEmpty { if (number(HANDSFREE_DEVICE) > 0) "" else last() }
+            if (to.isNotEmpty()) {
                 for (dev in 1..DEVICES) {
-                    if (text(DEVICE_ADDRESS, dev) != address) continue
+                    if (text(DEVICE_ADDRESS, dev) != to) continue
+                    if (dev == calling) return@post
                     if (number(DEVICE_CONNECTED, dev) == 1) break
                     val r = call(DEVICE_CONNECT, { it.writeInt(dev) }) {}
                     Logs.v { "蓝牙：让车机去连手机 $dev，结果 $r" }
-                    if (r == 0) return@post
-                    break
+                    if (r != 0) break
+                    calling(dev)
+                    val name = text(DEVICE_NAME, dev).ifEmpty { "iPhone" }
+                    val now = SystemClock.uptimeMillis()
+                    main.post { if (Session.state != Session.CONNECTED && Session.state != Session.CONNECTING) Session.begin(name, now) }
+                    return@post
                 }
             }
             dial(true)
         }
+    }
+
+    /** 上次投屏的那台手机的地址。没有记过就看配对表，只配对了一台那就是它，否则是空的。 */
+    private fun last(): String {
+        val a = Prefs.lastPhone
+        if (a.isNotEmpty()) return a
+        var only = ""
+        for (dev in 1..DEVICES) {
+            val b = text(DEVICE_ADDRESS, dev)
+            if (b.isEmpty() || b == only) continue
+            if (only.isNotEmpty()) return ""
+            only = b
+        }
+        return only
     }
 
     /** 热点起来了：手机要是早就在等，现在去连。哪条线程都能调。 */
@@ -477,9 +618,10 @@ internal object Bluetooth : IBinder.DeathRecipient {
         bt?.post { if (near > 0 && Prefs.on(Prefs.AUTO_CONNECT)) dial(false) }
     }
 
-    /** 手机已经连上 Wi-Fi、iAP2 改走投屏隧道了：蓝牙串口用完了，断开它。哪条线程都能调。 */
+    /** 手机已经连上 Wi-Fi、iAP2 改走投屏隧道了，或者用户取消了：蓝牙串口用完了，断开它。哪条线程都能调。 */
     fun release() {
         bt?.post {
+            calling(0)
             if (port < 0) return@post
             val r = call(PORT_DISCONNECT, { it.writeInt(port) }) {}
             Logs.v { "蓝牙：断开串口，结果 $r" }
@@ -488,8 +630,10 @@ internal object Bluetooth : IBinder.DeathRecipient {
     }
 
     private fun opened(p: Int, dev: Int) {
-        dialing = false
+        dialing(false)
         if (port >= 0) return
+        val address = text(DEVICE_ADDRESS, near)                 // 通知里的手机编号实测是 0，用不上
+        if (address.isNotEmpty()) Prefs.lastPhone = address
         val cfg = Cast.iap(false)
         if (cfg == null) {
             Logs.warn("手机的串口连上了，但投屏还没准备好")
@@ -507,10 +651,14 @@ internal object Bluetooth : IBinder.DeathRecipient {
     }
 
     private fun closed(reason: String) {
-        dialing = false
+        val waiting = dialing
+        dialing(false)
         again = false
         if (port < 0) {
-            Logs.v { "蓝牙：$reason" }
+            if (waiting) {
+                Logs.warn("蓝牙串口没连上：$reason")
+                tell(reason)
+            }
             giveBack()
             return
         }
@@ -580,12 +728,17 @@ internal object Bluetooth : IBinder.DeathRecipient {
         override fun log(msg: String) = Logs.core(msg)
     }
 
-    /** 蓝牙服务没了（它重启了）：登记跟着没了，等它回来再补。在 binder 线程上。 */
+    /** 蓝牙服务没了（它重启了）：登记和连接都跟着没了，等它回来从头来。在 binder 线程上。 */
     override fun binderDied() {
         Logs.warn("蓝牙服务重启了，等它回来重新登记")
-        state = "?蓝牙服务重启中"
         bt?.post {
+            state = "?蓝牙服务重启中"
             service = null
+            registered = false
+            near = 0
+            if (SystemClock.uptimeMillis() - dialedAt < BLAME_MS) wary = true
+            missed("车机的蓝牙服务重启了")
+            closed("车机的蓝牙服务重启了")
             retries = 0
             bt?.postDelayed(::attach, 1000)
         }
@@ -615,11 +768,5 @@ internal object Bluetooth : IBinder.DeathRecipient {
             line.startsWith("no ") -> line.substring(3)
             else -> "补登记的程序没有跑起来" + if (problem != null) "（$problem）" else ""
         }
-    }
-
-    private fun find(): IBinder? = try {
-        Class.forName("android.os.ServiceManager").getMethod("checkService", String::class.java).invoke(null, SERVICE) as? IBinder
-    } catch (e: Exception) {
-        null
     }
 }

@@ -15,6 +15,7 @@ object Link {
     /** 手机发起配对时车机这边的配对码；没有在配对时是空的。 */
     var pairCode = ""
 
+    /** 投屏时报给手机的车名。不是蓝牙名，蓝牙名是原厂的（[Bluetooth.name]）。 */
     const val CAR_NAME = "Toyota Camry"
 
     fun connect(p: Phone) {
