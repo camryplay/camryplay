@@ -47,14 +47,14 @@ class HotspotTest {
     fun comesUpInOrder() {
         val u = Unit()
         assertNull(bring(u))
-        assertEquals(listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.SERVE), u.commands)
+        assertEquals(listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE), u.commands)
         assertTrue(u.listening)
         assertEquals("ssid=Toyota-1A2B\n", File(dir, "hostapd.conf").readText())
     }
 
     @Test
     fun cleansUpWhenAStepFails() {
-        for (step in listOf(Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.SERVE, "dhcp")) {
+        for (step in listOf(Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, "dhcp")) {
             val u = Unit()
             u.failing = step
             u.dhcpJoins = step != "dhcp"
@@ -95,10 +95,16 @@ class HotspotTest {
         assertFalse(u.commands.contains(Hotspot.STALE))
     }
 
+    /** 投屏中 app 没了：收拾的那段脚本要让芯片恢复扫描，不然系统 Wi-Fi 一直搜不到网。 */
+    @Test
+    fun everyCleanupLetsTheChipScanAgain() {
+        for (c in listOf(Hotspot.STALE, Hotspot.SERVE, Hotspot.STOP)) assertTrue(c, c.contains(Hotspot.RESUME))
+    }
+
     @Test
     fun rootCommandsCarryNothingFromOutside() {
         // 热点名和密码只进配置文件；命令是固定的那几条，里面只有写死的路径和数字
-        val all = listOf(Hotspot.WAIT, Hotspot.STALE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.SERVE, Hotspot.STOP)
+        val all = listOf(Hotspot.WAIT, Hotspot.STALE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
         val u = Unit()
         Hotspot.bring(dir, Hotspot.hostapdConf("bcm1", "x; reboot #", "pass\$(reboot)word", true), u)
         assertTrue(all.containsAll(u.commands))
@@ -110,9 +116,9 @@ class HotspotTest {
     @Test
     fun leavesTheSystemsOwnWifiAlone() {
         // 系统 Wi-Fi 的开关、网卡驱动、wlan0 的状态都不动：wlan0 只在建网卡时当「在哪块芯片上建」用，和读它的地址
-        val all = listOf(Hotspot.WAIT, Hotspot.STALE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.SERVE, Hotspot.STOP)
+        val all = listOf(Hotspot.WAIT, Hotspot.STALE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
         for (c in all) for (bad in listOf("svc wifi", "insmod", "rmmod", "unbind", "ifconfig wlan0", "ip link set wlan0", "pkill", "killall")) assertFalse("$bad：$c", c.contains(bad))
-        for (c in all - Hotspot.IFACE_UP) assertFalse(c, c.contains("wlan0"))
+        for (c in all - Hotspot.IFACE_UP) assertFalse(c, c.replace(Hotspot.RESUME, "").contains("wlan0"))
         // 这块芯片的固件：删虚拟网卡会死，有一块时再建一块也会死。不删；建之前先看有没有
         for (c in all) assertFalse(c, c.contains("interface_remove"))
         assertEquals(1, Regex("interface_create").findAll(Hotspot.IFACE_UP).count())

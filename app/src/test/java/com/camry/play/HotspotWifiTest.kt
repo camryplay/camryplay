@@ -9,6 +9,7 @@ import android.os.Looper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,13 +40,37 @@ class HotspotWifiTest {
         settle()
     }
 
-    @Test
-    fun opensWifiOnceThenSaysWhatIsWrong() {
-        // Hotspot 整个进程只有一个：别的测试留下的先清掉
-        fun f(name: String) = Hotspot::class.java.getDeclaredField(name).apply { isAccessible = true }
-        for (n in arrayOf("up", "started", "asked")) f(n).setBoolean(null, false)
+    private fun f(name: String) = Hotspot::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+    /** Hotspot 整个进程只有一个：别的测试留下的先清掉。 */
+    @Before
+    fun clear() {
+        for (n in arrayOf("up", "started", "asked", "stale")) f(n).setBoolean(null, false)
         f("problem").set(null, "")
         Prefs.init(app)
+    }
+
+    /** 手机一直进不来：起来了也整个重起一遍。蓝牙那边马上就知道现在没有热点，不会抢着去连。 */
+    @Test
+    fun rebuildsAHotspotThatIsUp() {
+        shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_DISABLED)
+        Hotspot.start(app)
+        settle()
+        shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_ENABLED)
+        f("up").setBoolean(null, true)
+        f("started").setBoolean(null, true)
+        Hotspot.retry(false)
+        settle()
+        assertTrue("好好的不动它", Hotspot.up && Hotspot.started)
+        Hotspot.retry(true)
+        assertFalse(Hotspot.up || Hotspot.started)
+        settle()
+        assertTrue("真的去重起了：" + Hotspot.problem, Hotspot.problem.startsWith("root 通道用不了"))
+        assertFalse(f("stale").getBoolean(null))
+    }
+
+    @Test
+    fun opensWifiOnceThenSaysWhatIsWrong() {
         shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_DISABLED)
         Hotspot.start(app)
         settle()
@@ -62,7 +87,7 @@ class HotspotWifiTest {
         assertFalse("只替它开一次，不和用户抢", wifi.isWifiEnabled)
 
         // 用户点了重试：再开一次，热点也真的再起一次
-        Hotspot.retry()
+        Hotspot.retry(false)
         settle()
         assertTrue(wifi.isWifiEnabled)
         assertEquals("正在开，不算失败", "", Hotspot.problem)

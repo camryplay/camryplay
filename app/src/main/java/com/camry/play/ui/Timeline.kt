@@ -103,10 +103,10 @@ class Timeline(ctx: Context) : View(ctx) {
         }
     }
 
-    /** 按比例分宽度，每段不窄于 96。 */
+    /** 按比例分宽度，每段不窄于 120：「连接中」三个字 90，加上两边各 14 的留白。 */
     private fun layoutWidths() {
         val gap = 4 * d
-        val min = 96 * d
+        val min = 120 * d
         var room = width - gap * (N - 1)
         var sum = 0f
         for (i in 0 until N) {

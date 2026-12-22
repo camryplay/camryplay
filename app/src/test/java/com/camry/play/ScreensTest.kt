@@ -58,12 +58,12 @@ class ScreensTest {
             v.draw(Canvas(Bitmap.createBitmap(912, 120, Bitmap.Config.ARGB_8888)))
             val w = Timeline::class.java.getDeclaredField("segW").apply { isAccessible = true }.get(v) as FloatArray
             assertEquals("排满，不超出", 900f, w.sum(), 0.5f)
-            for (x in w) assertTrue(w.joinToString(), x >= 95.9f && x <= 456f)
+            for (x in w) assertTrue(w.joinToString(), x >= 119.9f && x <= 456f)
             return w.copyOf()
         }
-        assertEquals("Wi-Fi 太长：正好一半", 450f, widths(1000, 900, 30_000, 2000)[2], 0.5f)
-        assertEquals("别的段也一样", 450f, widths(800, 900, 1000, 60_000)[3], 0.5f)
-        assertEquals(450f, widths(90_000, 700, 900, 1200)[0], 0.5f)
+        assertEquals("Wi-Fi 太长：正好一半", 450f, widths(3000, 2500, 30_000, 3000)[2], 0.5f)
+        assertEquals("别的段也一样", 450f, widths(2800, 2500, 3000, 60_000)[3], 0.5f)
+        assertEquals(450f, widths(90_000, 2700, 2900, 3200)[0], 0.5f)
         widths(100, 100, 5000, 60_000)          // 太短的段按最小宽度排，最长的就比一半再小一点
         widths(0, 0, 0, 3000)                   // 手机没走蓝牙，直接从 Wi-Fi 连上来
         val w = widths(600, 800, 1400, 1200)

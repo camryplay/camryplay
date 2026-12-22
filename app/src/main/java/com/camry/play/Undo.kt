@@ -50,6 +50,8 @@ class Undo(private val store: SharedPreferences, private val boot: String) {
          * 这一项存在车机的蓝牙数据库里，重启也还在，所以不看是不是这次开机改的；还原由 [Bluetooth] 自己发，不走 root 命令。
          */
         const val PROFILES = "profiles"
+        /** 投屏时断开了这台手机的蓝牙电话，还没连回去。记的是手机号；由 [Bluetooth] 自己连，不走 root 命令。 */
+        const val PARTED = "parted"
         private const val BOOT = "_boot"
         private var shared: Undo? = null
 

@@ -70,6 +70,14 @@ object Session {
         changed()
     }
 
+    /** 知道是哪台手机了。已经在计时（用户点了连接、重起热点以后重连）的接着计，不从头来；正投着屏的不打扰。 */
+    fun found(phone: String, now: Long) {
+        if (state == CONNECTED) return
+        if (state != CONNECTING) return begin(phone, now)
+        this.phone = phone
+        changed()
+    }
+
     /** 当前这一段完成。最后一段完成就是已连接。 */
     fun stageDone(now: Long) {
         if (state != CONNECTING) return
