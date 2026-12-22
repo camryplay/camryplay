@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.os.Environment
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -170,10 +169,10 @@ fun exportSheet(a: MainActivity): View {
     body.add(top, MATCH, WRAP)
     val foot = a.row(16)
     val note = a.label("", 20, c.mu)
-    foot.add(a.btn("存到 U 盘", R.drawable.ic_usb, Btn.CTL2) {
+    foot.add(a.btn("保存日志", R.drawable.ic_export, Btn.CTL2) {
         note.text = "正在保存"
         Thread({
-            val msg = saveToUsb(a)
+            val msg = saveLog(a)
             note.post { note.text = msg }
         }, "export").start()
     }, WRAP, 64)
@@ -183,15 +182,18 @@ fun exportSheet(a: MainActivity): View {
     return a.modal(800, body)
 }
 
-/** 把全部日志存到 U 盘上属于本应用的目录里。返回给用户看的一句话。 */
-private fun saveToUsb(ctx: Context): String {
-    val dir = ctx.getExternalFilesDirs(null).firstOrNull { it != null && Environment.isExternalStorageRemovable(it) }
-        ?: return "没有找到 U 盘"
+/**
+ * 把全部日志存到 /sdcard/Android/data/<包名>/files/（app 自己的外部目录，不需要权限）。
+ * 车机上没有可移除的 U 盘，所以不再找 U 盘。返回给用户看的一句话。
+ */
+private fun saveLog(ctx: Context): String {
+    val dir = ctx.getExternalFilesDir(null) ?: return "车机存储不可用"
     return try {
+        dir.mkdirs()
         val f = File(dir, "camryplay-log.txt")
         FileOutputStream(f).use { Logs.dump(it, false) }
-        Logs.core("日志已存到 U 盘：${f.path}")
-        "已保存到 U 盘"
+        Logs.core("日志已保存：${f.path}")
+        "已保存：camryplay-log.txt"
     } catch (e: Exception) {
         "保存失败：${e.message}"
     }
