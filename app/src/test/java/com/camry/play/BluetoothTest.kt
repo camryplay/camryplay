@@ -66,13 +66,14 @@ class BluetoothTest {
                     if (to != null) { dials++; dialed = to }
                     r.writeInt(if (to != null) 0 else -109)
                 }
-                135 -> { hangups++; r.writeInt(0) }
-                134 -> { r.writeInt(0); r.writeInt(0) }
+                135 -> { hangups++; open = false; r.writeInt(0) }
+                134 -> { r.writeInt(0); r.writeInt(if (open) 1 else 0) }
                 157 -> when (data.readInt()) {
                     104 -> r.writeInt(1)
                     100 -> {
                         val dev = data.readInt()
                         val want = data.readInt()
+                        if (stubborn && want == 0x80) return true
                         // 电话和音乐这两样同时只给一台：从别的手机上拿走。设定里有、又没连着的，车机会去连
                         for (d in settings.keys) if (d != dev) settings[d] = settings[d]!! and (want and 3).inv()
                         settings[dev] = want
@@ -115,6 +116,8 @@ class BluetoothTest {
     private var dials = 0
     private var dialed = 0                      // 车机把串口拨给了哪台
     private var hangups = 0                     // 断开过几次串口
+    private var open = false                    // 上次留下的串口还连着
+    private var stubborn = false                // 设定改不成只留串口
     private val paged = ArrayList<Int>()        // 改设定招得车机去连的、不在场的手机
     private val calls = ArrayList<Int>()        // 叫车机去连过的手机
     private val cuts = ArrayList<Int>()         // 断开过哪些手机
@@ -169,10 +172,11 @@ class BluetoothTest {
         Prefs.init(app)
         Prefs[Prefs.AUTO_CONNECT] = 1
         Prefs.lastPhone = ""
-        for (f in arrayOf("dialing", "again", "wary", "registered", "wanted", "rebuilt", "redial", "cancelled")) field(f).setBoolean(null, false)
+        for (f in arrayOf("dialing", "again", "wary", "registered", "wanted", "rebuilt", "redial", "cancelled", "kept", "back", "direct")) field(f).setBoolean(null, false)
         field("dialedAt").setLong(null, Long.MIN_VALUE / 2)
         field("near").setInt(null, 0)
         field("parted").setInt(null, 0)
+        field("held").setInt(null, 0)
         field("called").setInt(null, 0)
         field("calling").setInt(null, 0)
         field("port").setInt(null, -1)
@@ -687,28 +691,153 @@ class BluetoothTest {
         daemon!!.phoneUp(dev)
         daemon!!.tell(0x1f6, 0, 0, 0)
         Bluetooth.joined()
-        Bluetooth.release()
+        Bluetooth.keep()
         Bluetooth.part()
         settle()
         daemon!!.phoneDown(dev)
     }
 
     @Test
-    fun partsWithTheBluetoothPhoneWhileCasting() {
+    fun keepsOnlyTheSerialPortWhileCasting() {
         casting(4)
-        assertEquals(listOf(4), cuts)
-        assertEquals("音乐那一路又报一次，也不当成手机走了又来", 1, dials)
+        assertEquals(0x80, settings[4])
+        assertEquals(4 shl 8 or 3, undo)
+        assertEquals(emptyList<Int>(), cuts)
+        assertEquals(0, hangups)
         daemon!!.tell(0xcf, 4, 0, 0, 0, 1)
+        assertEquals("又报一次，也不当成手机走了又来", 1, dials)
         Bluetooth.rejoin()
         settle()
-        assertEquals(listOf(4), calls)
-        assertEquals(-1, Undo.of(app).noted(Undo.PARTED))
-        // 用户断开投屏以后电话连回来，不能又自己进投屏；真走开再回来才连
+        assertEquals(1, hangups)
+        assertEquals(3, settings[4])
+        assertEquals(-1, undo)
+        // 断开串口时蓝牙可能整个断一下再连回来：不能又自己进投屏；真走开再回来才连
+        daemon!!.phoneDown(4)
         daemon!!.phoneUp(4)
         assertEquals(1, dials)
         daemon!!.phoneDown(4)
         daemon!!.phoneUp(4)
         assertEquals(2, dials)
+    }
+
+    @Test
+    fun aPortLostWhileCastingWaitsForTheEnd() {
+        // 这时就把设定改回去的话，电话会在投屏中途连回来
+        casting(4)
+        daemon!!.tell(0x1f7, 0, 0, 0)
+        assertEquals(0x80, settings[4])
+        Bluetooth.rejoin()
+        settle()
+        assertEquals(3, settings[4])
+        assertEquals(-1, undo)
+    }
+
+    @Test
+    fun cutsTheWholePhoneWhenThePortCannotBeKept() {
+        stubborn = true
+        casting(4)
+        assertEquals(listOf(4), cuts)
+        assertEquals(1, hangups)
+        assertEquals(3, settings[4])
+        Bluetooth.rejoin()
+        settle()
+        assertEquals(listOf(4), calls)
+        assertEquals(-1, Undo.of(app).noted(Undo.PARTED))
+    }
+
+    /** 投屏时 app 被杀了，现在重开：串口还连着，设定还是只留串口。 */
+    private fun reopen() {
+        settings[5] = 0x80
+        Undo.of(app).note(Undo.PROFILES, 5 shl 8 or 3)
+        open = true
+        die(Daemon())
+    }
+
+    @Test
+    fun reopeningGoesStraightToThePort() {
+        reopen()
+        assertEquals(1, hangups)
+        daemon!!.tell(0x1f7, 0, 0, 0)
+        assertEquals(5, dialed)
+        assertEquals("电话没连着，不去叫它", emptyList<Int>(), calls)
+        daemon!!.tell(0x1f6, 0, 0, 0)
+        Bluetooth.joined()
+        Bluetooth.keep()
+        Bluetooth.part()
+        settle()
+        assertEquals(0x80, settings[5])
+        assertEquals("记着的还是真正原来的设定", 5 shl 8 or 3, undo)
+        Bluetooth.release()
+        settle()
+        assertEquals(3, settings[5])
+        assertEquals(-1, undo)
+    }
+
+    @Test
+    fun theSamePhoneUnderAnotherNumberIsLeftAlone() {
+        // 车机里同一台手机有两个编号（实测 5 和 35），设定是同一份
+        settings[35] = 0x80
+        reopen()
+        daemon!!.tell(0x1f7, 0, 0, 0)
+        assertEquals(5, dialed)
+        assertEquals(0x80, settings[35])
+    }
+
+    @Test
+    fun reopeningWaitsForTheHotspot() {
+        hotspot(started = false, up = false)
+        reopen()
+        assertEquals(0, hangups)
+        assertEquals(0x80, settings[5])
+        hotspotTurns(started = true, up = false)
+        daemon!!.tell(0x1f7, 0, 0, 0)
+        assertEquals(5, dialed)
+    }
+
+    @Test
+    fun reopeningFallsBackToTheUsualWay() {
+        reopen()
+        daemon!!.tell(0x1f7, 0, 0, 0)
+        daemon!!.tell(0x1f6, 0, -108, 0)
+        assertEquals(3, settings[5])
+        assertEquals(Session.IDLE, Session.state)
+        daemon!!.phoneUp(5)
+        assertEquals(2, dials)
+        assertEquals(0x83, settings[5])
+    }
+
+    @Test
+    fun cancellingAReopenPutsThePhoneBack() {
+        reopen()
+        Bluetooth.release()
+        settle()
+        assertEquals(3, settings[5])
+        daemon!!.tell(0x1f7, 0, 0, 0)
+        daemon!!.phoneUp(5)
+        assertEquals("用户刚取消，不自己进投屏", 0, dials)
+    }
+
+    @Test
+    fun cancellingBeforeTheHotspotStartsAlsoClosesThePort() {
+        hotspot(started = false, up = false)
+        reopen()
+        Bluetooth.release()
+        settle()
+        assertEquals(1, hangups)
+        assertEquals(3, settings[5])
+        assertEquals(-1, undo)
+    }
+
+    @Test
+    fun reopeningWithThePhoneGoneOnlyPutsTheSettingBack() {
+        settings[5] = 0x80
+        Undo.of(app).note(Undo.PROFILES, 5 shl 8 or 3)
+        die(Daemon())
+        assertEquals(3, settings[5])
+        assertEquals(-1, undo)
+        assertEquals(0, dials)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
     }
 
     @Test

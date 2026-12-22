@@ -226,7 +226,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             "unduckAudio" -> Audio.duck(false)
             "disableBluetooth" -> {
                 Logs.core("手机要求放开蓝牙，改用投屏隧道")
-                Bluetooth.release()
+                Bluetooth.keep()
             }
             else -> Logs.v { "手机命令 $type" }
         }
