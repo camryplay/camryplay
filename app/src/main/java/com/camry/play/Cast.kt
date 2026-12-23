@@ -181,6 +181,13 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         Logs.core("方向盘按了$name，" + if (sent) "已发给手机" else if (Prefs.on(Prefs.WHEEL)) "没在投屏，没发" else "「方向盘切歌」关着，没发")
     }
 
+    /** 方向盘语音键按下、松开，转成手机的 Siri 键。没在投屏或者设成车机语音返回 false，这个键就还归车机。 */
+    fun siriKey(down: Boolean): Boolean {
+        if (down && Prefs.on(Prefs.VOICE_KEY) || air?.siri(down) != true) return false
+        Logs.core(if (down) "方向盘语音键按下，已发给手机唤起 Siri" else "方向盘语音键松开")
+        return true
+    }
+
     fun disconnect() {
         air?.disconnect("手动断开连接")
     }

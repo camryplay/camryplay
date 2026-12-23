@@ -162,6 +162,13 @@ class AirPlay(
         return true
     }
 
+    /** Siri 键按下（[down]）或松开。没在投屏返回 false。 */
+    fun siri(down: Boolean): Boolean {
+        val s = session ?: return false
+        s.command("requestSiri", mapOf("siriAction" to if (down) 2 else 3))
+        return true
+    }
+
     /** 让手机重发一个关键帧（解码卡住时）。 */
     fun forceKeyFrame() {
         session?.command("forceKeyFrame", null)

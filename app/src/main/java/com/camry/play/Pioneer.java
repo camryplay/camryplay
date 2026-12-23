@@ -1,10 +1,14 @@
 package com.camry.play;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.os.Looper;
+import android.view.KeyEvent;
 
 import java.lang.ref.WeakReference;
 
+import jp.pioneer.ceam.KeyManager.KeyManagerController;
+import jp.pioneer.ceam.KeyManager.KeyManagerListener;
 import jp.pioneer.ceam.MediaManager.MediaController;
 import jp.pioneer.ceam.MediaManager.MediaListener;
 import jp.pioneer.ceam.MeterService.MeterAudioIQTInfo;
@@ -17,7 +21,7 @@ import jp.pioneer.ceam.widget.MiscManager.MiscManagerListener;
 import jp.pioneer.ceam.widget.SettingServer.SettingServerController;
 
 /**
- * 对车机系统自带类库的调用，全在这一个文件里：仪表和 HUD、昼夜、车速脉冲、音源和麦克风。
+ * 对车机系统自带类库的调用，全在这一个文件里：仪表和 HUD、昼夜、车速脉冲、方向盘语音键、音源和麦克风。
  *
  * 这些类在车机的启动类路径里，安装包里没有。类不在、它要的本地库加载不了，第一次用到时会抛错，
  * 所以每个 open 都可能抛 Throwable，由 [Car] 接住并记下原因。只在 [Car] 的线程上用。
@@ -35,6 +39,9 @@ final class Pioneer {
 
         /** 车机的音源换了。 */
         void source();
+
+        /** 方向盘语音键按下、松开。返回 true 是我们接了，原厂不再处理。系统等着这个结果，不能慢。 */
+        boolean voice(boolean down);
     }
 
     /** 爱趣听的音源编号：投屏的音乐从这里出声。 */
@@ -55,6 +62,8 @@ final class Pioneer {
     private MediaController media;
     private MediaListener mediaListener;
     private WeakReference<MediaListener> mediaRef;
+    private KeyManagerListener keyListener;
+    private WeakReference<KeyManagerListener> keyRef;
 
     // ---------------------------------------------------------------- 仪表、HUD
 
@@ -153,6 +162,34 @@ final class Pioneer {
         };
         speedRef = new WeakReference<>(speedListener);
         gps.registerListener(speedRef);
+    }
+
+    // ---------------------------------------------------------------- 方向盘语音键
+
+    private static final int KEY_VOICE = 570;     // 先锋加的 KEYCODE_EXTEND_WIRED_VR
+    /** 车机按这个数从小到大问每一家要不要这个键。系统界面登记在 0、10、11，语音键它在 11 才处理，我们排在它前面。 */
+    private static final int BEFORE_SYSTEM = 5;
+
+    /** 开始收语音键。只是登记在系统的内存里，我们的进程一没，系统自己就去掉。 */
+    void openVoice(Context context, final Events events) {
+        keyListener = new KeyManagerListener() {
+            private boolean ours;                 // 按下是我们接的，松开和重复也归我们
+
+            @Override
+            public boolean onKeyEvent(KeyEvent e) {
+                if (e.getKeyCode() != KEY_VOICE) return false;
+                if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (e.getRepeatCount() == 0) ours = events.voice(true);
+                    return ours;
+                }
+                if (!ours) return false;
+                ours = false;
+                events.voice(false);
+                return true;
+            }
+        };
+        keyRef = new WeakReference<>(keyListener);
+        KeyManagerController.getInstance(context).registerKeyManagerListener(keyRef, BEFORE_SYSTEM);
     }
 
     // ---------------------------------------------------------------- 音源、麦克风

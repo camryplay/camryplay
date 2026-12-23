@@ -53,6 +53,7 @@ object Car : HudFeed.Out {
     @Volatile var nightState = "?未接入"; private set
     @Volatile var speedState = "?未接入"; private set
     @Volatile var sourceState = "?未接入"; private set
+    @Volatile var voiceState = "?未接入"; private set
     val keyState: String get() = pal?.keys ?: "?未接入"
 
     private val main = Handler(Looper.getMainLooper())
@@ -78,6 +79,8 @@ object Car : HudFeed.Out {
         }
 
         override fun source() = Route.refresh(pioneer)
+
+        override fun voice(down: Boolean) = Cast.siriKey(down)
 
         // 适配层握完手了：它不给车速的话，改收车速脉冲
         override fun attached() {
@@ -135,7 +138,12 @@ object Car : HudFeed.Out {
             "+已接上"
         }
 
-        // 适配层服务：方控只有它；车速先问它；昼夜在上面不行时问它
+        if (voiceState[0] != '+') voiceState = attempt("voice", "按键类库") {
+            p.openVoice(app, fromCar)
+            "+已接上"
+        }
+
+        // 适配层服务：切歌只有它；车速先问它；昼夜在上面不行时问它
         if (pal == null) {
             val l = Pal(Handler(looper), fromCar)
             l.wantSpeed = true

@@ -446,6 +446,10 @@ class AirPlayTest {
             val up = command().second
             assertEquals("2a2a2a2c", up["uuid"]); assertEquals("00", (up["hidReport"] as ByteArray).hex())
 
+            // Siri 键：按下 2，松开 3
+            assertTrue(air.siri(true)); assertTrue(air.siri(false))
+            for (n in 2L..3L) command().second.let { assertEquals("requestSiri", it["type"]); assertEquals(n, (it["params"] as Map<*, *>)["siriAction"]) }
+
             // 手机在事件通道上发请求：回 200
             e.send("POST /hello RTSP/1.0\r\nCSeq: 44")
             assertEquals("RTSP/1.0 200 OK\r\nCSeq: 44\r\nContent-Length: 0", e.read()!!.first)
