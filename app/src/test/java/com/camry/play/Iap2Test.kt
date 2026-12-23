@@ -575,12 +575,13 @@ class Iap2Test {
         // 当前动作的内容后到：到了就通知
         val before = p.routes
         p.say(0x5201, "00 06 00 0D 00 02")
+        assertEquals(-1, p.s.distance)                    // 换了动作，距离没一起来：不沿用上一个的
         p.say(0x5202, "00 06 00 01 00 02  00 05 00 03 0C  00 05 00 04 00")
         assertEquals(12, p.s.maneuver); assertEquals("", p.s.road)
         assertEquals(before + 2, p.routes)
         // 到达：导航结束，状态清掉
         p.say(0x5201, "00 05 00 01 02")
-        assertFalse(p.s.routeActive); assertEquals(-1, p.s.maneuver); assertEquals(0, p.s.distance)
+        assertFalse(p.s.routeActive); assertEquals(-1, p.s.maneuver); assertEquals(-1, p.s.distance)
         // 导航软件名字是空的也算结束
         p.say(0x5201, "00 05 00 01 01  00 06 00 0D 00 00")
         assertTrue(p.s.routeActive)

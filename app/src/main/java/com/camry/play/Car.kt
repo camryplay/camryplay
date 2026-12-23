@@ -64,7 +64,9 @@ object Car : HudFeed.Out {
     private var guard: SharedPreferences? = null
     // 上一次发转向失败的原因：同一个原因只记一次日志，免得导航时每秒一行
     private var turnProblem: String? = null
-
+    // HUD 上现在是哪个转向，没有是 -1。只在 HudFeed 的线程上用
+    private var shownTurn = -1
+    private var shownRoad = ""
     private val fromCar = object : Pioneer.Events, Pal.Events {
         override fun night(night: Boolean) {
             main.post { Car.night = night }
@@ -219,12 +221,19 @@ object Car : HudFeed.Out {
     fun sendTurn(maneuver: Int, distance: Int, road: String, done: ((String?) -> Unit)?) {
         onCar(done) { p ->
             val amap = p.amap()
-            if (p.turn(amap, Turns.code(maneuver, amap), distance, road)) null else "仪表没有接收"
+            val code = Turns.code(maneuver, amap)
+            val ok = p.turn(amap, code, distance, road)
+            Logs.v { "HUD 发送：图标 $code，$distance 米，${if (ok) "已接收" else "没有接收"}" }
+            if (ok) null else "仪表没有接收"
         }
     }
 
     fun clearTurn(done: ((String?) -> Unit)?) {
-        onCar(done) { p -> if (p.clear(p.amap())) null else "仪表没有接收" }
+        onCar(done) { p ->
+            val ok = p.clear(p.amap())
+            Logs.v { "HUD 发送：收回，${if (ok) "已接收" else "没有接收"}" }
+            if (ok) null else "仪表没有接收"
+        }
     }
 
     /** 把曲目显示到仪表。三个都给空串是清掉。 */
@@ -249,10 +258,21 @@ object Car : HudFeed.Out {
         }
     }
 
-    // 导航时的转向（HudFeed 调，每秒最多一次）：失败的原因变了才记日志
-    override fun turn(maneuver: Int, distance: Int, road: String) = sendTurn(maneuver, distance, road, ::turnResult)
+    // 导航时的转向（HudFeed 调，每秒最多一次）：出现、换转向、收回记核心日志，只是距离变了不记；失败的原因变了才记
+    override fun turn(maneuver: Int, distance: Int, road: String) {
+        if (maneuver != shownTurn || road != shownRoad) {
+            Logs.core("HUD ${if (shownTurn < 0) "显示" else "换成"}：动作 $maneuver，$distance 米，$road（车速 $speed）")
+        }
+        shownRoad = road
+        shownTurn = maneuver
+        sendTurn(maneuver, distance, road, ::turnResult)
+    }
 
-    override fun clear() = clearTurn(::turnResult)
+    override fun clear(why: String) {
+        Logs.core("HUD 收回：$why")
+        shownTurn = -1
+        clearTurn(::turnResult)
+    }
 
     private fun turnResult(problem: String?) {
         if (problem == turnProblem) return

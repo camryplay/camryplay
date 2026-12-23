@@ -70,6 +70,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     // 导航转向什么时候上 HUD。只在 iAP2 的线程上用
     private val hud = HudFeed(Car)
+    private val settled = Runnable { tunnel?.let(::guide) }
     private val lead = IntArray(4)
 
     // 界面要的昼夜，只在主线程用。界面比投屏服务先好，那时 [air] 还没有，先记着
@@ -268,7 +269,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         h?.post {
             tunnel?.close()
             tunnel = null
-            hud.stop()
+            h.removeCallbacks(settled)
+            hud.stop("投屏断了")
         }
         t?.quitSafely()
         Audio.end()
@@ -344,11 +346,19 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     override fun onRoute(s: Iap2Session) {
-        Logs.v { "导航：${if (s.routeActive) "动作 ${s.maneuver}，${s.distance} 米，${s.road}" else "结束"}" }
+        Logs.v { "导航：${if (s.routeActive) "状态 ${s.routeState}，第 ${s.step} 个，动作 ${s.maneuver}，${s.distance} 米，${s.road}" else "结束（状态 ${s.routeState}${if (s.routeNamed) "" else "，没有导航软件"}）"}" }
+        guide(s)
+    }
+
+    /** 把现在的转向交给 [hud]；它说要等新转向稳定的话，到时候再来一次。只在 iAP2 的线程上调。 */
+    private fun guide(s: Iap2Session) {
         for (i in lead.indices) lead[i] = Prefs[Prefs.LEAD[i]]
         // 取不到车速时按设置里的默认车速算
         val speed = Car.speed.let { if (it >= 0) it else Prefs.SPEEDS[Prefs[Prefs.SPEED].coerceIn(0, 2)] }
-        hud.update(s.routeActive && Prefs.on(Prefs.HUD), s.step, s.maneuver, s.distance, s.road, speed, lead)
+        val wait = hud.update(s.routeActive && Prefs.on(Prefs.HUD), s.step, s.maneuver, s.distance, s.road, speed, lead, SystemClock.uptimeMillis())
+        val h = iap ?: return
+        h.removeCallbacks(settled)
+        if (wait > 0) h.postDelayed(settled, wait)
     }
 
     override fun onClosed(reason: String) = Logs.warn("隧道里的 iAP2 断了：$reason")

@@ -41,59 +41,111 @@ object Turns {
  * 决定什么时候把下一个转向显示到 HUD、什么时候收回。每次手机的导航信息变了调一次 [update]。
  * 不是线程安全的：只在一个线程上用。
  *
+ * - 换了转向（编号、动作、路名有一样变了）先等它稳定 [SETTLE] 毫秒再认，这期间 HUD 保持原样：
+ *   手机重算路线、刚连上时会在几十毫秒里连着换几次。
  * - 离路口还远时不显示；进了按车速定的提前距离（[HudGate]）才开始，之后距离每变一次更新一次。
  * - 换到下一个转向时，新的还远就收回，已经够近就直接换成新的（不先清一下再显示，免得闪）。
- * - 导航结束、关了 HUD 开关、手机发了不认识的动作：收回。
+ * - 到了 0 米就收回，这个转向不再显示：距离在 0 附近来回跳时不会忽隐忽现。
+ * - 同一个转向的距离突然变大很多：当成刚拿到的转向，重新判断。
+ * - 导航结束、关了 HUD 开关、手机发了不认识的动作：马上收回。
  */
 class HudFeed(private val out: Out) {
     interface Out {
         fun turn(maneuver: Int, distance: Int, road: String)
-        fun clear()
+        /** [why] 是为什么收回，记日志用。 */
+        fun clear(why: String)
     }
 
     private val gate = HudGate()
+    // 认下来的转向，没有时 step 是 -1
     private var step = -1
+    private var maneuver = -1
+    private var road = ""
+    // 正在等它稳定的转向，和从什么时候开始等的（0 是没在等）
+    private var nextStep = -1
+    private var nextManeuver = -1
+    private var nextRoad = ""
+    private var since = 0L
+    private var distance = -1
+    // 这个转向已经到过 0 米了
+    private var passed = false
     private var shown = false
-    private var sentManeuver = -1
     private var sentDistance = -1
-    private var sentRoad = ""
 
     /**
-     * [active] 是在导航而且 HUD 开关开着；[step] 是当前这个转向在路线里的编号，用来认出「换了一个转向」；
-     * [speed] 是车速（km/h）；[lead] 是四档车速各自的提前距离（米）。
+     * [active] 是在导航而且 HUD 开关开着；[step] 是当前这个转向在路线里的编号；[distance] 还不知道时是 -1；
+     * [speed] 是车速（km/h）；[lead] 是四档车速各自的提前距离（米）；[now] 是开机以来的毫秒数。
+     * 返回还要等多少毫秒才能认下这个转向，到时候要再调一次；不用等是 0。
      */
-    fun update(active: Boolean, step: Int, maneuver: Int, distance: Int, road: String, speed: Int, lead: IntArray) {
-        if (!active || !Turns.known(maneuver)) {
-            stop()
-            return
+    fun update(active: Boolean, step: Int, maneuver: Int, distance: Int, road: String, speed: Int, lead: IntArray, now: Long): Long {
+        if (!active) {
+            stop("没在导航或者开关关了")
+            return 0
         }
-        if (step != this.step) {
+        if (!Turns.known(maneuver)) {
+            stop("不认识的动作")
+            return 0
+        }
+        if (step != this.step || maneuver != this.maneuver || road != this.road) {
+            if (since == 0L || step != nextStep || maneuver != nextManeuver || road != nextRoad) {
+                nextStep = step
+                nextManeuver = maneuver
+                nextRoad = road
+                since = now
+            }
+            val left = since + SETTLE - now
+            if (left > 0) return left
+            // 只是动作或路名改了、编号没变，还是同一个转向：显示着的不收回
+            if (step != this.step) afresh()
             this.step = step
-            gate.next()
+            this.maneuver = maneuver
+            this.road = road
+            sentDistance = -1
         }
-        if (!gate.show(distance, speed, lead)) {
-            hide()
-            return
+        since = 0
+        // 距离还没到：等它，先不动。当成 0 的话会以为到路口了
+        if (distance < 0) return 0
+        if (this.distance >= 0 && distance - this.distance > maxOf(JUMP, this.distance / 4)) afresh()
+        this.distance = distance
+        if (distance == 0) passed = true
+        if (passed) {
+            hide("到路口了")
+        } else if (!gate.show(distance, speed, lead)) {
+            hide("转向还远")
+        } else if (!shown || distance != sentDistance) {
+            shown = true
+            sentDistance = distance
+            out.turn(maneuver, distance, road)
         }
-        if (shown && maneuver == sentManeuver && distance == sentDistance && road == sentRoad) return
-        shown = true
-        sentManeuver = maneuver
-        sentDistance = distance
-        sentRoad = road
-        out.turn(maneuver, distance, road)
+        return 0
     }
 
     /** 导航结束或者投屏断了。 */
-    fun stop() {
+    fun stop(why: String) {
         step = -1
-        gate.next()
-        hide()
+        maneuver = -1
+        since = 0
+        afresh()
+        hide(why)
     }
 
-    private fun hide() {
+    /** 当成刚拿到的转向，从头判断。 */
+    private fun afresh() {
+        distance = -1
+        passed = false
+        gate.next()
+    }
+
+    private fun hide(why: String) {
         if (!shown) return
         shown = false
-        sentManeuver = -1
-        out.clear()
+        out.clear(why)
+    }
+
+    companion object {
+        /** 新的转向要保持不变这么多毫秒才认。 */
+        const val SETTLE = 500L
+        /** 距离一次变大超过这么多米（离得远时按四分之一算）才算突然变大。 */
+        private const val JUMP = 50
     }
 }

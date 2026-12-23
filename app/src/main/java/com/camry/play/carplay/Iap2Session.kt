@@ -100,10 +100,13 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
 
     // ---- 导航
     var routeActive = false; private set
+    /** 手机最近一次给的导航状态原值，和它最近一次有没有给导航软件的名字。记日志用。 */
+    var routeState = -1; private set
+    var routeNamed = true; private set
     /** 下一个动作的类型（苹果的编号），没有是 -1。 */
     var maneuver = -1; private set
-    /** 到下一个动作的距离，米。 */
-    var distance = 0; private set
+    /** 到下一个动作的距离，米。手机还没给这个动作的距离时是 -1。 */
+    var distance = -1; private set
     /** 动作之后要上的路。 */
     var road = ""; private set
     private var current = -1
@@ -333,21 +336,34 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     }
 
     private fun routeUpdate() {
+        val last = current
+        var measured = false
         while (r.next()) when (r.id) {
             // 0 没有路线、2 已到达；其余（已规划、加载、定位、重算、回到路线）都算在导航
-            1 -> routeActive = r.u8() != 0 && r.u8() != 2
-            10 -> distance = r.u32().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            1 -> {
+                routeState = r.u8()
+                routeActive = routeState != 0 && routeState != 2
+            }
+            10 -> {
+                distance = r.u32().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                measured = true
+            }
             // 当前动作的编号。重算路线时手机会短暂发一个空的：保持上一个不动
             13 -> if (r.count16 > 0) current = r.u16At(0)
             // 导航软件的名字，空的是导航结束了
-            19 -> if (r.size <= 1) routeActive = false
+            19 -> {
+                routeNamed = r.size > 1
+                if (!routeNamed) routeActive = false
+            }
         }
         if (!routeActive) {
             current = -1
             maneuver = -1
             road = ""
-            distance = 0
+            distance = -1
         } else {
+            // 换了动作而距离没一起来：手上的是上一个动作的，不能用
+            if (current != last && !measured) distance = -1
             pick()
         }
         io.onRoute(this)

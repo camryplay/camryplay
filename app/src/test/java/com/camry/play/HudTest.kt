@@ -46,14 +46,121 @@ class HudTest {
     private class Seen : HudFeed.Out {
         val all = ArrayList<String>()
         override fun turn(maneuver: Int, distance: Int, road: String) { all.add("turn $maneuver $distance $road") }
-        override fun clear() { all.add("clear") }
+        override fun clear(why: String) { all.add("clear $why") }
         fun take(): List<String> = ArrayList(all).also { all.clear() }
+    }
+
+    /** 每次都等到新转向稳定了再看结果。 */
+    private class Settled(out: HudFeed.Out) {
+        private val hud = HudFeed(out)
+        private var now = 1000L
+        fun update(active: Boolean, step: Int, maneuver: Int, distance: Int, road: String, speed: Int, lead: IntArray) {
+            now += 1000
+            val wait = hud.update(active, step, maneuver, distance, road, speed, lead, now)
+            if (wait > 0) assertEquals(0L, hud.update(active, step, maneuver, distance, road, speed, lead, now + wait))
+        }
+        fun stop(why: String) = hud.stop(why)
+    }
+
+    /** 新转向稳定半秒才认；这期间原来的箭头不动，来回变就重新数，变回原来的就当没发生过。 */
+    @Test
+    fun newTurnMustSettle() {
+        val seen = Seen()
+        val hud = HudFeed(seen)
+        val lead = intArrayOf(150, 300, 600, 1000)
+        // 刚连上时连着换编号，只认最后一个
+        assertEquals(500L, hud.update(true, 0, 2, 26, "海秀路", 0, lead, 1000))
+        assertEquals(500L, hud.update(true, 1, 2, 26, "海秀路", 0, lead, 1030))
+        assertEquals(500L, hud.update(true, 2, 2, 50, "海秀路", 0, lead, 1070))
+        assertEquals(100L, hud.update(true, 2, 2, 50, "海秀路", 0, lead, 1470))
+        assertEquals(emptyList<String>(), seen.take())
+        assertEquals(0L, hud.update(true, 2, 2, 50, "海秀路", 0, lead, 1570))
+        assertEquals(listOf("turn 2 50 海秀路"), seen.take())
+        // 闪一下别的转向又变回来：HUD 上什么都没动，后面的距离照常更新
+        assertEquals(500L, hud.update(true, 3, 1, 900, "人民路", 0, lead, 2000))
+        assertEquals(0L, hud.update(true, 2, 2, 40, "海秀路", 0, lead, 2100))
+        assertEquals(listOf("turn 2 40 海秀路"), seen.take())
+        // 再换过去要从头数
+        assertEquals(500L, hud.update(true, 3, 1, 900, "人民路", 0, lead, 2600))
+        assertEquals(0L, hud.update(true, 3, 1, 900, "人民路", 0, lead, 3100))
+        assertEquals(listOf("clear 转向还远"), seen.take())
+        // 导航结束不用等
+        hud.update(true, 3, 1, 100, "人民路", 0, lead, 4000)
+        hud.update(false, 3, 1, 100, "人民路", 0, lead, 4010)
+        assertEquals(listOf("turn 1 100 人民路", "clear 没在导航或者开关关了"), seen.take())
+    }
+
+    /** 同一个转向的距离突然变大：重新判断。小的来回不算；离得远时按四分之一算。 */
+    @Test
+    fun distanceJumpStartsOver() {
+        val seen = Seen()
+        val hud = Settled(seen)
+        val lead = intArrayOf(150, 300, 600, 1000)
+        hud.update(true, 1, 2, 120, "海秀路", 0, lead)
+        hud.update(true, 1, 2, 170, "海秀路", 0, lead)          // 只多了 50：还显示着
+        assertEquals(listOf("turn 2 120 海秀路", "turn 2 170 海秀路"), seen.take())
+        hud.update(true, 1, 2, 700, "海秀路", 0, lead)
+        assertEquals(listOf("clear 转向还远"), seen.take())
+        hud.update(true, 1, 2, 140, "海秀路", 0, lead)
+        assertEquals(listOf("turn 2 140 海秀路"), seen.take())
+        // 时速 130 时 800 米已经显示了，多 200（正好四分之一）不算突然变大；多了就算，1000 米以外收回
+        hud.update(true, 2, 1, 800, "机场路", 130, lead)
+        hud.update(true, 2, 1, 1000, "机场路", 130, lead)
+        assertEquals(listOf("turn 1 800 机场路", "turn 1 1000 机场路"), seen.take())
+        hud.update(true, 2, 1, 1251, "机场路", 130, lead)
+        assertEquals(listOf("clear 转向还远"), seen.take())
+    }
+
+    /** 手机先给动作、后给距离：等距离到了再决定，不显示 0 米，也不因此把还远的转向提前显示出来。 */
+    @Test
+    fun waitsForTheDistance() {
+        val seen = Seen()
+        val hud = Settled(seen)
+        val lead = intArrayOf(150, 300, 600, 1000)
+        hud.update(true, 0, 2, -1, "海秀路", 0, lead)
+        hud.update(true, 0, 2, 900, "海秀路", 0, lead)
+        assertEquals(emptyList<String>(), seen.take())
+        hud.update(true, 0, 2, 26, "海秀路", 0, lead)
+        assertEquals(listOf("turn 2 26 海秀路"), seen.take())
+        // 换转向，距离晚到：原来的先留着，知道还远了才收回
+        hud.update(true, 1, 1, -1, "人民路", 0, lead)
+        assertEquals(emptyList<String>(), seen.take())
+        hud.update(true, 1, 1, 900, "人民路", 0, lead)
+        assertEquals(listOf("clear 转向还远"), seen.take())
+    }
+
+    /** 到了 0 米就收回，在 0 附近来回跳也不再显示；换了转向、或者其实还远，才重新算。 */
+    @Test
+    fun goesAwayAtTheJunction() {
+        val seen = Seen()
+        val hud = Settled(seen)
+        val lead = intArrayOf(150, 300, 600, 1000)
+        hud.update(true, 0, 2, 10, "海秀路", 0, lead)
+        hud.update(true, 0, 2, 0, "海秀路", 0, lead)
+        hud.update(true, 0, 2, 6, "海秀路", 0, lead)
+        hud.update(true, 0, 2, 0, "海秀路", 0, lead)
+        assertEquals(listOf("turn 2 10 海秀路", "clear 到路口了"), seen.take())
+        // 下一个转向很近：照常显示
+        hud.update(true, 1, 1, 80, "人民路", 0, lead)
+        assertEquals(listOf("turn 1 80 人民路"), seen.take())
+        // 一上来就是 0：不显示。后来说还远：不显示，进了提前距离才显示
+        hud.update(true, 2, 2, 0, "解放路", 0, lead)
+        hud.update(true, 2, 2, 900, "解放路", 0, lead)
+        assertEquals(listOf("clear 到路口了"), seen.take())
+        hud.update(true, 2, 2, 140, "解放路", 0, lead)
+        assertEquals(listOf("turn 2 140 解放路"), seen.take())
+        // 导航重新开始，编号一样也不受上一次影响
+        hud.update(true, 2, 2, 0, "解放路", 0, lead)
+        hud.stop("投屏断了")
+        seen.take()
+        hud.update(true, 2, 2, 30, "解放路", 0, lead)
+        assertEquals(listOf("turn 2 30 解放路"), seen.take())
     }
 
     @Test
     fun turnAppearsAtTheLeadDistanceAndFollowsTheRoute() {
         val seen = Seen()
-        val hud = HudFeed(seen)
+        val hud = Settled(seen)
         val lead = intArrayOf(150, 300, 600, 1000)
         // 时速 60：提前 300 米。还远：不显示
         hud.update(true, 3, 1, 800, "人民路", 60, lead)
@@ -74,7 +181,7 @@ class HudTest {
         // 换到下一个转向，还远：收回，只收一次
         hud.update(true, 4, 2, 900, "解放路", 60, lead)
         hud.update(true, 4, 2, 850, "解放路", 60, lead)
-        assertEquals(listOf("clear"), seen.take())
+        assertEquals(listOf("clear 转向还远"), seen.take())
         hud.update(true, 4, 2, 280, "解放路", 60, lead)
         assertEquals(listOf("turn 2 280 解放路"), seen.take())
         // 换到下一个转向，已经很近：直接换成新的，中间不清
@@ -85,15 +192,15 @@ class HudTest {
 
         // 手机发了不认识的动作：收回。回到认识的，又在提前距离内：重新显示
         hud.update(true, 6, 99, 50, "", 60, lead)
-        assertEquals(listOf("clear"), seen.take())
+        assertEquals(listOf("clear 不认识的动作"), seen.take())
         hud.update(true, 6, 6, 40, "", 60, lead)
         assertEquals(listOf("turn 6 40 "), seen.take())
 
         // 导航结束或者关了开关：收回一次。没显示的时候结束什么都不发
         hud.update(false, 6, 6, 40, "", 60, lead)
         hud.update(false, -1, -1, 0, "", 60, lead)
-        hud.stop()
-        assertEquals(listOf("clear"), seen.take())
+        hud.stop("投屏断了")
+        assertEquals(listOf("clear 没在导航或者开关关了"), seen.take())
 
         // 重新开始导航，同一个编号的转向不会因为上一次显示过就直接显示
         hud.update(true, 6, 1, 2000, "机场路", 130, lead)
