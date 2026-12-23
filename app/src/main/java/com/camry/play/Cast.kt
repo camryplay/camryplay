@@ -29,6 +29,9 @@ import java.util.UUID
 object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     const val PORT = 7000
 
+    /** 出画面以后等多久再做 [darken]。实测 1.6 秒时高德的小窗已经画好。 */
+    private const val DARKEN_MS = 2000L
+
     /** 界面大小四档（小、中、大、超大）报给手机的屏幕物理宽度，毫米。报得越小，手机把界面画得越大。 */
     private val WIDTH_MM = intArrayOf(350, 300, 250, 200)
 
@@ -75,6 +78,17 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     // 界面要的昼夜，只在主线程用。界面比投屏服务先好，那时 [air] 还没有，先记着
     private var night = false
+
+    /**
+     * 高德在 CarPlay 首页的小窗总是先按白天画，黑夜的通知到得早，它只换一半：路是黑的，地面和楼还是白的。
+     * 等它画好了，切一下白天再切回来，它才整个换过去；只重发一遍黑夜没有用（都是实测）。两条紧挨着发，看不出闪。
+     */
+    private val darken = Runnable {
+        if (night) {
+            night(false)
+            night(true)
+        }
+    }
 
     // 上一次发给仪表的曲目，只在主线程用
     private var sentTitle = ""
@@ -277,6 +291,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         Bluetooth.rejoin()
         main.post {
             Logs.core("投屏结束：$reason")
+            main.removeCallbacks(darken)
             // 仪表上我们写过的曲目清掉；没写过就不碰，免得抹掉车机自己的
             if (sentTitle.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack("", "", "", null)
             sentTitle = ""
@@ -377,6 +392,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             if (Session.state == Session.CONNECTING) {
                 Session.reach(Session.STAGES - 1, now)
                 Logs.ok("连接完成，从发现手机到出画面 ${(now - Session.startedAt) / 10 / 100f} 秒")
+                main.postDelayed(darken, DARKEN_MS)
             }
             if (shown) onShow?.run()
         }
