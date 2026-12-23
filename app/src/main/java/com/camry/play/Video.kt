@@ -41,7 +41,7 @@ object Video {
     /** 已经喂过解码参数、并且从关键帧开始接上了的那个解码器。只在画面流的线程上用。 */
     private var fed: MediaCodec? = null
 
-    /** 我们的界面是不是在前台。只给出错时的日志用。 */
+    /** 我们的界面是不是在前台。出错时的日志和 [Boot] 用。 */
     @Volatile
     var front = false
 

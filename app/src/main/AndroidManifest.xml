@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 通话时把系统切到通话模式。 -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- 开机自启。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name="com.camry.play.App"
@@ -18,9 +20,10 @@
         android:label="CamryPlay"
         android:theme="@style/App">
 
+        <!-- mcc、mnc：车机的 4G 卡注册上网时会变（上电约 14 秒），不写的话界面被整个重建，投屏画面就没了。 -->
         <activity
             android:name="com.camry.play.MainActivity"
-            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:configChanges="mcc|mnc|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="landscape" />
@@ -35,5 +38,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- 开机自启，见 Boot.kt。设置里关掉时整个停用。 -->
+        <receiver
+            android:name="com.camry.play.Boot"
+            android:exported="true">
+            <!-- 原厂语音助手的优先级是 990，它要处理十几秒，排在它前面。 -->
+            <intent-filter android:priority="999">
+                <action android:name="jp.pioneer.ceam.EXTEND_ACTION_RESUME" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

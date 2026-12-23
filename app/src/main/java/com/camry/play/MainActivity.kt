@@ -75,6 +75,7 @@ class MainActivity : Activity() {
         when (it) {
             Prefs.APPEARANCE -> applyTheme()
             Prefs.TOP_BAR, Prefs.BOTTOM_BAR -> applyBars()
+            Prefs.AUTO_START -> Boot.sync(this)
             Prefs.DEBUG -> {
                 Logs.verbose = Prefs.on(Prefs.DEBUG)
                 Logs.core(if (Logs.verbose) "调试模式已打开，开始记录全部日志" else "调试模式已关闭")
@@ -100,6 +101,7 @@ class MainActivity : Activity() {
         Cast.onLeave = Runnable { hideProjection() }
         Session.listen(onSession)
         Prefs.listen(onPref)
+        Boot.sync(this)     // 清过数据的话设置回到默认，接收器还停着
         Car.onNight = onNight
         if (BuildConfig.DEBUG) Demo.handle(this, intent)
     }
@@ -116,6 +118,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         Video.front = false
+        Boot.left(this)
         super.onPause()
     }
 
