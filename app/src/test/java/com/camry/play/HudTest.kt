@@ -90,6 +90,26 @@ class HudTest {
         assertEquals(listOf("turn 1 100 人民路", "clear 没在导航或者开关关了"), seen.take())
     }
 
+    /** 朋友车上 2026-12-23 的两处：转完弯车慢，HUD 空了 6.5 秒和 12.5 秒，提速或走近了才又显示。应该直接换成下一个。 */
+    @Test
+    fun noGapAfterASlowTurn() {
+        val seen = Seen()
+        val hud = Settled(seen)
+        val lead = intArrayOf(300, 700, 1000, 1500)
+        // 转弯之前一直开 55 上下
+        for (i in 0 until 40) hud.update(true, 69, 2, 2000 - i * 15, "季景路", 55, lead)
+        assertEquals(emptyList<String>(), seen.take())
+        hud.update(true, 70, 2, 13, "季景路", 30, lead)
+        hud.update(true, 73, 2, 567, "香山路", 30, lead)
+        hud.update(true, 73, 2, 479, "香山路", 46, lead)
+        hud.update(true, 73, 2, 7, "香山路", 30, lead)
+        hud.update(true, 76, 2, 435, "无名道路", 30, lead)
+        assertEquals(listOf("turn 2 13 季景路", "turn 2 567 香山路", "turn 2 479 香山路", "turn 2 7 香山路", "turn 2 435 无名道路"), seen.take())
+        // 真的还远的照样收回
+        hud.update(true, 77, 1, 1800, "环山南路", 30, lead)
+        assertEquals(listOf("clear 转向还远"), seen.take())
+    }
+
     /** 同一个转向的距离突然变大：重新判断。小的来回不算；离得远时按四分之一算。 */
     @Test
     fun distanceJumpStartsOver() {

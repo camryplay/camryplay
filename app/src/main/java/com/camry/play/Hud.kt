@@ -82,6 +82,7 @@ class HudFeed(private val out: Out) {
             stop("没在导航或者开关关了")
             return 0
         }
+        gate.pace(speed, now)
         if (!Turns.known(maneuver)) {
             stop("不认识的动作")
             return 0

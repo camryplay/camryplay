@@ -94,6 +94,66 @@ class LogicTest {
         assertTrue(g.show(150, 20, lead))
     }
 
+    /** 提前距离看现在的车速和最近 30 秒平均里大的那个，15 以下不算进平均。 */
+    @Test
+    fun hudLooksAtTheRecentAverageSpeed() {
+        val lead = intArrayOf(150, 300, 600, 1000)
+        val g = HudGate()
+        var now = 1000L
+        fun drive(speed: Int, seconds: Int) { for (i in 0 until seconds) { now += 1000; g.pace(speed, now) } }
+        fun sees(distance: Int, speed: Int): Boolean { g.next(); return g.show(distance, speed, lead) }
+        drive(60, 60)
+        // 转弯慢了几秒，还按 40–80 那档
+        drive(25, 8)
+        assertTrue(sees(300, 25))
+        // 停着、挪车多久都不算
+        drive(0, 300)
+        drive(14, 60)
+        assertTrue(sees(300, 0))
+        // 一直开得慢，才按最低档
+        drive(25, 60)
+        assertFalse(sees(300, 25))
+        assertTrue(sees(150, 25))
+        // 提速马上算，不等平均值
+        assertTrue(sees(600, 90))
+        // 一直没开到过 15：按最低档
+        val slow = HudGate()
+        slow.pace(5, 1000)
+        assertFalse(slow.show(300, 5, lead))
+        assertTrue(slow.show(150, 5, lead))
+    }
+
+    /** 几种路上各开一段，看这时提前多远：红绿灯、走走停停的堵车、上高速、下匝道。 */
+    @Test
+    fun hudLeadOnDifferentRoads() {
+        val lead = intArrayOf(150, 300, 600, 1000)
+        val g = HudGate()
+        var now = 1000L
+        fun reach(speed: Int): Int = lead.last { g.next(); it == lead[0] || g.show(it, speed, lead) }
+        fun drive(speed: Int, seconds: Int): Int {
+            var r = 0
+            for (i in 0 until seconds) { now += 1000; g.pace(speed, now); r = reach(speed) }
+            return r
+        }
+        // 市区：开 50，等红灯，起步，来回五次，一直是 300 米
+        drive(50, 60)
+        for (i in 0 until 5) {
+            assertEquals(300, drive(0, 90))
+            assertEquals(300, drive(20, 4))
+            assertEquals(300, drive(50, 25))
+        }
+        // 堵车走走停停：慢慢变成 150 米
+        for (i in 0 until 40) { drive(0, 15); drive(18, 5) }
+        assertEquals(150, drive(18, 1))
+        // 上高速：到 90 马上 600 米，到 130 马上 1000 米
+        assertEquals(600, drive(90, 1))
+        assertEquals(1000, drive(130, 1))
+        // 下匝道：先还按高速看，慢下来一阵才变回 300 米
+        drive(110, 120)
+        assertEquals(600, drive(40, 5))
+        assertEquals(300, drive(40, 40))
+    }
+
     @Test
     fun threeFingersSwipeDown() {
         val t = ThreeFinger(80f)
