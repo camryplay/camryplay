@@ -45,7 +45,8 @@ class HotspotWifiTest {
     /** Hotspot 整个进程只有一个：别的测试留下的先清掉。 */
     @Before
     fun clear() {
-        for (n in arrayOf("up", "started", "asked", "stale")) f(n).setBoolean(null, false)
+        Session.end()
+        for (n in arrayOf("up", "started", "asked", "stale", "dialing", "active", "quiet")) f(n).setBoolean(null, false)
         f("problem").set(null, "")
         Prefs.init(app)
     }
@@ -73,6 +74,67 @@ class HotspotWifiTest {
         turn(WifiManager.WIFI_STATE_ENABLED)
         assertTrue("真的去重起了：" + Hotspot.problem, Hotspot.problem.startsWith("root 通道用不了"))
         assertFalse(f("stale").getBoolean(null))
+    }
+
+    /** 从开始连手机到断开（或没连上）停着扫描，其余时候放开；中间换手的那一下不来回开关。 */
+    @Test
+    fun scanningStopsFromDialingUntilTheEnd() {
+        shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_DISABLED)
+        Hotspot.start(app)
+        settle()
+        val sent = ArrayList<String>()
+        val chip = Hotspot.chip
+        Hotspot.chip = { sent.add(if (it == Hotspot.QUIET) "停" else "放开"); null }
+        val h = f("handler").get(null) as Handler
+        fun later() = shadowOf(h.looper).idleFor(java.time.Duration.ofSeconds(2))
+        fun check(vararg want: String) {
+            assertEquals(want.toList(), sent)
+            sent.clear()
+        }
+        try {
+            f("up").setBoolean(null, true)
+            // 没连上
+            Hotspot.dialing(true)
+            settle()
+            check("停")
+            Hotspot.dialing(false)
+            settle()
+            check()
+            later()
+            check("放开")
+            // 连上、投屏、断开
+            Hotspot.dialing(true)
+            Hotspot.dialing(false)
+            Session.begin("iPhone", 0)
+            later()
+            check("停")
+            Session.reach(3, 10)
+            assertEquals(Session.CONNECTED, Session.state)
+            later()
+            check()
+            Session.end()
+            later()
+            check("放开")
+            // 连到一半失败，马上又连：不放开
+            Session.begin("iPhone", 0)
+            settle()
+            Session.fail("x", "", 5)
+            Session.begin("iPhone", 6)
+            later()
+            check("停")
+            Session.fail("x", "", 7)
+            later()
+            check("放开")
+            // 热点没起来时不发命令
+            f("up").setBoolean(null, false)
+            Hotspot.dialing(true)
+            later()
+            check()
+        } finally {
+            Hotspot.chip = chip
+            Hotspot.dialing(false)
+            Session.end()
+        }
     }
 
     @Test

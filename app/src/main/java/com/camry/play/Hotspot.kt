@@ -23,7 +23,7 @@ class Lease(val ip: String, val mac: String, val host: String)
  * 系统 Wi-Fi 开着不动，网卡驱动和 wlan0 都不碰：在同一块 Wi-Fi 芯片上另建一块虚拟网卡（bcm1），热点跑在它上面。
  * （试过关掉系统 Wi-Fi、自己装驱动拿 wlan0：和系统抢同一个驱动，车机整机重启过两次。）
  *
- * 起来的顺序：建网卡 → hostapd → 配地址、登记路由、防火墙放行 → DHCP。
+ * 起来的顺序：建网卡 → hostapd → 切到 40 MHz → 配地址、登记路由、防火墙放行 → DHCP。
  * 退出不用我们管：DHCP 程序握着一条连到 app 的连接，app 一没（退出、崩溃、被杀）它就退出；
  * 起它的那一小段 root 脚本接着把 hostapd 停掉、防火墙规则和路由撤掉、网卡停用，然后自己结束。
  *
@@ -48,7 +48,7 @@ object Hotspot {
     private const val DHCP = "/data/data/" + BuildConfig.APPLICATION_ID + "/lib/libdhcp.so"
 
     /**
-     * 让 Wi-Fi 芯片不做扫描、还原。只在投屏时停：一扫描整块芯片就离开热点的信道，声音就断（实测 17 次断音里 16 次紧跟着扫描）。
+     * 让 Wi-Fi 芯片不做扫描、还原。起热点、连手机、投屏时停（[settle]），断开或没连上就还原：一扫描整块芯片就离开热点的信道，声音就断（实测 17 次断音里 16 次紧跟着扫描）。
      * 扫描不只是系统找网，腾讯地图在后台每 16 秒也叫系统扫一次来定位，所以在芯片这一层停。
      * 这时设置里搜不到 Wi-Fi。只改芯片固件的运行状态，系统重开 Wi-Fi、重启就没了。
      */
@@ -85,9 +85,7 @@ object Hotspot {
      * 地址用 wlan0 的地址改掉第一段（02 开头是「本地自定」的地址），每台车机不一样，也不会和 wlan0 撞。
      * 要系统 Wi-Fi 开着（wlan0 在）才建得出来。
      *
-     * 从这一步起先不让芯片开始新的扫描，[HOSTAPD] 里再放开：40 MHz 的热点开播前 hostapd 要自己先扫一遍邻居，
-     * 撞上车机的扫描（每 16 秒一次，每次一秒左右）就晚两三秒才开播，手机那时已经找过一遍、没找到。
-     * 正在扫描的话，停扫描这条命令会等它扫完才返回（实测），不用另外等。
+     * 从这一步起不让芯片开始新的扫描，手机这时就在连了。正在扫描的话，停扫描这条命令会等它扫完才返回（实测），不用另外等。
      */
     internal const val IFACE_UP = "[ -e $NET/wlan0 ] || exit 1; $QUIET; if [ ! -e $NET/$IFACE ]; then N=; for f in $NET/wl0.*; do [ -e \$f ] && N=\${f##*/}; done; " +
         "if [ -z \"\$N\" ]; then /system/bin/wl -i wlan0 interface_create ap > /dev/null 2>&1; " +
@@ -98,10 +96,11 @@ object Hotspot {
     /**
      * hostapd 自己转到后台。它一启动就把自己降成 wifi 用户，读不了 app 的私有文件，所以先把配置抄进一个
      * 只有 wifi 用户能进的子目录（还在 app 自己的目录里，别的应用读不到密码）。它的输出进系统日志，不进文件。
-     * 芯片停着扫描的话它起不来，所以先放开。
+     * 5 GHz 也按 20 MHz 起：按 40 MHz 起的话它开播前要自己先扫一遍邻居，芯片停着扫描就起不来（实测 5 次成 0 次），
+     * 放开又会撞上车机的扫描，晚两三秒。开播以后再切（[WIDEN]）。
      */
-    internal const val HOSTAPD = "cd $RUN && mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && { $RESUME; " +
-        "/system/bin/hw/hostapd -B $RUN/ap/hostapd.conf > /dev/null 2>&1; }"
+    internal const val HOSTAPD = "cd $RUN && mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
+        "/system/bin/hw/hostapd -B $RUN/ap/hostapd.conf > /dev/null 2>&1"
 
     /**
      * 配地址；在系统的路由里把这块网卡登记成本地网络，不然回给手机的包会被送去 4G；
@@ -114,6 +113,12 @@ object Hotspot {
 
     /** 等 hostapd 真的开始广播（最多 3 秒）：它转到后台时还没开始，这时就把名称和密码给手机，手机会找不到。 */
     internal const val ON_AIR = "i=0; while [ \"$(cat $NET/$IFACE/operstate)\" != up ]; do [ \$i -lt 30 ] || exit 1; sleep 0.1; i=$((i+1)); done"
+
+    /**
+     * 让芯片把 5 GHz 的热点从 20 MHz 换成 40 MHz（149 和 153 信道并着用）。要停一下广播，连着的手机会掉，所以只在起热点时做。
+     * 实测从起 hostapd 到换完 0.5 秒，比直接按 40 MHz 起快 0.3 秒。没换成的话还是 20 MHz，照样能用。
+     */
+    internal const val WIDEN = "$ON_AIR; W=\"/system/bin/wl -i $IFACE\"; { \$W bss down; \$W chanspec 149l; \$W bss up; } > /dev/null 2>&1; \$W chanspec | grep -q 149l"
 
     /**
      * 手机一直进不来时记下热点当时的样子：hostapd 说了什么、网卡通没通、在哪个信道、国家码、连着谁。
@@ -214,6 +219,7 @@ object Hotspot {
             follow.run()
         }
         this.handler = handler
+        Session.listen(onSession)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) = follow.run()
         }
@@ -245,9 +251,49 @@ object Hotspot {
         handler?.post(again)
     }
 
-    /** 投屏开始和结束时调：投屏时不让芯片扫描。哪条线程都能调。 */
-    fun quiet(on: Boolean) {
-        handler?.post { Root.run(if (on) QUIET else RESUME)?.let { Logs.warn("Wi-Fi 扫描没${if (on) "停下" else "恢复"}：$it") } }
+    /** 正在连手机的蓝牙串口。 */
+    @Volatile
+    private var dialing = false
+
+    /** 正在连接或者投着屏，见 [Session]。 */
+    @Volatile
+    private var active = false
+
+    /** 芯片现在停着扫描。只在 hotspot 线程上用。 */
+    private var quiet = false
+
+    /** 停和放开扫描的命令从这里发。测试里换成假的。 */
+    internal var chip: (String) -> String? = Root::run
+
+    private val onSession = Runnable {
+        val now = Session.state == Session.CONNECTING || Session.state == Session.CONNECTED
+        if (now != active) {
+            active = now
+            rethink()
+        }
+    }
+
+    /** 开始连手机的蓝牙串口，或者有结果了。哪条线程都能调。 */
+    fun dialing(on: Boolean) {
+        if (on == dialing) return
+        dialing = on
+        rethink()
+    }
+
+    /** 要停马上停；要恢复的等一秒，免得串口刚连上、界面还没开始计时的那一下来回开关。 */
+    private fun rethink() {
+        val h = handler ?: return
+        h.removeCallbacks(settle)
+        h.postDelayed(settle, if (dialing || active) 0L else 1000L)
+    }
+
+    /** 从开始连手机到断开（或没连上）不让芯片扫描，其余时候放开。热点没起来时不管：起的时候会停，收的时候会放开。 */
+    private val settle = Runnable {
+        val on = dialing || active
+        if (!up || on == quiet) return@Runnable
+        val why = chip(if (on) QUIET else RESUME)
+        if (why == null) quiet = on else Logs.warn("Wi-Fi 扫描没${if (on) "停下" else "恢复"}：$why")
+        Logs.v { "Wi-Fi 扫描${if (quiet) "停着" else "开着"}" }
     }
 
     private fun examine(dir: File) {
@@ -272,7 +318,7 @@ object Hotspot {
         val t = SystemClock.uptimeMillis()
         val band5 = Prefs[Prefs.BAND] == 0
         problem = ""
-        val why = bring(File(app.filesDir, "run"), hostapdConf(IFACE, ssid(), passphrase(), band5), object : Outside {
+        val why = bring(File(app.filesDir, "run"), hostapdConf(IFACE, ssid(), passphrase(), band5), band5, object : Outside {
             override fun root(cmd: String) = Root.run(cmd)
             override fun listen(socket: File) {
                 link = DhcpLink(socket, {
@@ -291,9 +337,12 @@ object Hotspot {
         })
         if (why == null) {
             up = true
-            state = "+${ssid()}，信道 ${channel(band5)}"
+            quiet = true        // [IFACE_UP] 停的
+            rethink()
+            val where = "信道 ${channel(band5)}${if (!band5) "" else if (wide) "，40 MHz" else "，没换成 40 MHz，只有 20 MHz"}"
+            state = "+${ssid()}，$where"
             dhcpState = "+已就绪"
-            Logs.core("热点已起来：${ssid()}，信道 ${channel(band5)}，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
+            Logs.core("热点已起来：${ssid()}，$where，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
             Bluetooth.proceed()
             Share.sync(app)
         } else {
@@ -319,8 +368,11 @@ object Hotspot {
         failed("DHCP 程序退出了，热点已停")
     }
 
+    /** 这次起的热点换成 40 MHz 了没有。 */
+    private var wide = false
+
     /** 起热点的步骤。null 是起来了，否则是原因。 */
-    internal fun bring(dir: File, conf: String, o: Outside): String? {
+    internal fun bring(dir: File, conf: String, band5: Boolean, o: Outside): String? {
         o.root(WAIT)?.let { return "root 通道用不了：$it" }
         if (File(dir, "session").exists()) o.root(STOP)
         try {
@@ -334,9 +386,9 @@ object Hotspot {
             o.hangUp()
             return "写不了运行目录：${e.message}"
         }
-        val problem = if (o.root(IFACE_UP) != null) "建不出热点用的网卡"
-        else if (o.root(HOSTAPD) != null) "hostapd 起不来"
-        else if (o.root(ADDRESS_UP) != null) "网卡配不上地址"
+        var problem = if (o.root(IFACE_UP) != null) "建不出热点用的网卡" else if (o.root(HOSTAPD) != null) "hostapd 起不来" else ""
+        wide = problem.isEmpty() && band5 && o.root(WIDEN) == null
+        if (problem.isEmpty()) problem = if (o.root(ADDRESS_UP) != null) "网卡配不上地址"
         else if (o.root(ON_AIR) != null) "热点没有广播出来"
         else if (o.root(SERVE) != null) "DHCP 起不来"
         else if (!o.joined()) "DHCP 程序没有连上来"
@@ -374,7 +426,7 @@ object Hotspot {
         // 不写 country_code：芯片固件里已经是中国区（系统 Wi-Fi 设的）。写了的话 hostapd 会等驱动回一条
         // 「信道表更新了」，这个驱动不回，白等 5 秒才开始广播（实测 5.5 秒 → 0.7 秒）
         if (band5) {
-            sb.append("hw_mode=a\nchannel=149\nieee80211n=1\nht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]\n")
+            sb.append("hw_mode=a\nchannel=149\nieee80211n=1\nht_capab=[SHORT-GI-20]\n")
         } else {
             sb.append("hw_mode=g\nchannel=6\nieee80211n=1\n")
         }

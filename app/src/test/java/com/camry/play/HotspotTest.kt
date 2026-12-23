@@ -41,13 +41,13 @@ class HotspotTest {
         }
     }
 
-    private fun bring(u: Unit) = Hotspot.bring(dir, "ssid=Toyota-1A2B\n", u)
+    private fun bring(u: Unit, band5: Boolean = true) = Hotspot.bring(dir, "ssid=Toyota-1A2B\n", band5, u)
 
     @Test
     fun comesUpInOrder() {
         val u = Unit()
         assertNull(bring(u))
-        assertEquals(listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE), u.commands)
+        assertEquals(listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE), u.commands)
         assertTrue(u.listening)
         assertEquals("ssid=Toyota-1A2B\n", File(dir, "hostapd.conf").readText())
     }
@@ -116,19 +116,32 @@ class HotspotTest {
         for (c in listOf(Hotspot.SERVE, Hotspot.STOP)) assertTrue(c, c.contains(Hotspot.RESUME))
     }
 
-    /** 建网卡时停扫描，起 hostapd 之前放开：忘了停会撞上，忘了放开它起不来。 */
+    /** 停着扫描起热点：按 20 MHz 起，中途不放开。按 40 MHz 起的话 hostapd 要自己扫，停着就起不来。 */
     @Test
     fun nothingScansWhileTheHotspotStarts() {
         assertTrue(Hotspot.IFACE_UP.contains(Hotspot.QUIET))
-        assertTrue(Hotspot.HOSTAPD.indexOf(Hotspot.RESUME) in 0 until Hotspot.HOSTAPD.indexOf("/hostapd -B"))
+        for (c in listOf(Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR)) assertFalse(c, c.contains("scansuppress"))
+        assertFalse(Hotspot.hostapdConf("bcm1", "x", "password", true).contains("HT40"))
+    }
+
+    /** 换不成 40 MHz 不算失败，20 MHz 照样能用；2.4 GHz 不换。 */
+    @Test
+    fun wideningIsOptional() {
+        val u = Unit()
+        u.failing = Hotspot.WIDEN
+        assertNull(bring(u))
+        assertEquals(Hotspot.SERVE, u.commands.last())
+        val v = Unit()
+        assertNull(bring(v, false))
+        assertFalse(v.commands.contains(Hotspot.WIDEN))
     }
 
     @Test
     fun rootCommandsCarryNothingFromOutside() {
         // 热点名和密码只进配置文件；命令是固定的那几条，里面只有写死的路径和数字
-        val all = listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
+        val all = listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
         val u = Unit()
-        Hotspot.bring(dir, Hotspot.hostapdConf("bcm1", "x; reboot #", "pass\$(reboot)word", true), u)
+        Hotspot.bring(dir, Hotspot.hostapdConf("bcm1", "x; reboot #", "pass\$(reboot)word", true), true, u)
         assertTrue(all.containsAll(u.commands))
         for (c in all) assertFalse(c, c.contains("reboot") || c.contains("Toyota"))
         // 每条都只在 app 自己的目录里动文件
@@ -138,7 +151,7 @@ class HotspotTest {
     @Test
     fun leavesTheSystemsOwnWifiAlone() {
         // 系统 Wi-Fi 的开关、网卡驱动、wlan0 的状态都不动：wlan0 只在建网卡时当「在哪块芯片上建」用，和读它的地址
-        val all = listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
+        val all = listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
         for (c in all) for (bad in listOf("svc wifi", "insmod", "rmmod", "unbind", "ifconfig wlan0", "ip link set wlan0", "pkill", "killall")) assertFalse("$bad：$c", c.contains(bad))
         for (c in all - Hotspot.IFACE_UP) assertFalse(c, c.replace(Hotspot.RESUME, "").contains("wlan0"))
         // 这块芯片的固件：删虚拟网卡会死，有一块时再建一块也会死。不删；建之前先看有没有

@@ -460,6 +460,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
 
     private fun dialing(on: Boolean) {
         dialing = on
+        Hotspot.dialing(on)
         bt?.removeCallbacks(late)
         if (on) bt?.postDelayed(late, DIAL_MS)
     }
