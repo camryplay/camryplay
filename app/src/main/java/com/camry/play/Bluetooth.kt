@@ -112,6 +112,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
     private const val NAME = 13                 // 12 是改名、14 是改配对码
     private const val ADDRESS = 16
     private const val HANDSFREE = 27            // 给的是电话连接的编号，不是手机编号，见 [here]
+    private const val AUTO_CONNECT = 43         // 车机自己的定时重连：没在跑就开起来，马上试一次
     private const val SPP_CONNECTED = 53
     private const val GET_SPP_APPLE = 62
     private const val DEVICE_CONNECT = 63
@@ -294,7 +295,12 @@ internal object Bluetooth : IBinder.DeathRecipient {
         phones()
         // 手机可能早就连着了。串口正在断的话等它断了（[PORT_DOWN]）再连
         near = here()
-        if (near <= 0 || !Prefs.on(Prefs.AUTO_CONNECT)) return
+        if (!Prefs.on(Prefs.AUTO_CONNECT)) return
+        if (near <= 0) {
+            // 手机还没连上：车机自己的重连每 10 秒才试一次，刚上电时要白等几秒，现在就叫它去连上次那台（上面还设定时已经叫过的不用）
+            if (left <= 0 && !wary && paging == 0) device(last()).let { if (it > 0) page(it) }
+            return
+        }
         if (closing) {
             dialing(true)
             again = true
@@ -365,6 +371,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
             // 所以不看通知里的数，去问电话那一路现在连着谁，只认「从没连着变成连着」
             DEVICE_UP -> {
                 val now = here()
+                if (now > 0) paged(0) else if (n[1] < 0) resume()
                 if (now > 0 || n[1] < 0) back = false
                 // 蓝牙电话是我们断开的：手机还在
                 val up = if (now == 0 && away) near else now
@@ -597,7 +604,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
     }
 
     private fun reconnect(dev: Int) {
-        val r = call(DEVICE_CONNECT, { it.writeInt(dev) }) {}
+        val r = page(dev)
         Logs.core("把手机的蓝牙连回来，结果 $r")
         // 没肯去连的留着记录，下次启动再试；它自己已经连回来的就不用了
         if (r == 0 || here() == dev) Undo.of(app).done(Undo.PARTED)
@@ -605,6 +612,33 @@ internal object Bluetooth : IBinder.DeathRecipient {
 
     /** 车机去连手机，正常 10 秒左右就有连上或没连上的通知。万一没有，等这么久就不等了。 */
     private const val CALL_MS = 30_000L
+
+    /** 我们叫车机去连、还没有结果的那台手机的编号，没有是 0。只用 [paged] 那个函数改。 */
+    private var paging = 0
+    private val giveUp = Runnable { resume() }
+
+    private fun paged(dev: Int) {
+        paging = dev
+        bt?.removeCallbacks(giveUp)
+        if (dev > 0) bt?.postDelayed(giveUp, CALL_MS)
+    }
+
+    /** 叫车机马上去连手机 [dev]。这条命令会停掉车机自己的定时重连，没连上时要替它开回来（[resume]）。0 是去连了。 */
+    private fun page(dev: Int): Int {
+        paged(dev)
+        val r = call(DEVICE_CONNECT, { it.writeInt(dev) }) {}
+        Logs.v { "蓝牙：让车机去连手机 $dev，结果 $r" }
+        if (r != 0) resume()
+        return r
+    }
+
+    /** 叫车机去连的手机没连上：把车机自己的定时重连开回来，手机晚点来了照样能连上。 */
+    private fun resume() {
+        if (paging == 0) return
+        paged(0)
+        val r = call(AUTO_CONNECT, {}) {}
+        Logs.core("没连上手机的蓝牙，交回给车机自己重连，结果 $r")
+    }
 
     private val unanswered = Runnable { missed("没找到手机，看看它的蓝牙开了没有") }
 
@@ -687,6 +721,8 @@ internal object Bluetooth : IBinder.DeathRecipient {
         val r = command(CONNECT_PROFILE, dev, s and (OURS or used).inv())
         val now = number(DEVICE_SETTING, dev)
         Logs.v { "蓝牙：手机 $dev 的设定 $s，去掉串口位，结果 $r，现在是 $now" }
+        // 手机不在的话车机这就去连它了，和 [page] 一样停掉了自己的定时重连
+        if (r == 0 && now > 0 && user <= 0) paged(dev)
         return now
     }
 
@@ -806,13 +842,12 @@ internal object Bluetooth : IBinder.DeathRecipient {
             if (direct) usual(false)
             if (kept) unhold("用户要连手机")
             val to = address.ifEmpty { if (number(HANDSFREE) > 0) "" else last() }
-            if (to.isNotEmpty()) {
-                for (dev in 1..DEVICES) {
-                    if (text(DEVICE_ADDRESS, dev) != to) continue
-                    if (dev == calling) return@post
-                    if (dev == here()) break
-                    val r = call(DEVICE_CONNECT, { it.writeInt(dev) }) {}
-                    Logs.v { "蓝牙：让车机去连手机 $dev，结果 $r" }
+            val dev = device(to)
+            if (dev > 0) {
+                if (dev == calling) return@post
+                if (dev != here()) {
+                    // 打开 app 时已经叫过、还在连的不重复叫
+                    val r = if (dev == paging) 0 else page(dev)
                     // 不能接着往下走：电话那一路连着的可能是另一台，会连错
                     if (r != 0) return@post tell("车机现在连不了这台手机（$r）")
                     calling(dev)
@@ -822,6 +857,12 @@ internal object Bluetooth : IBinder.DeathRecipient {
             }
             dial(true)
         }
+    }
+
+    /** 地址是 [address] 的那台配对过的手机的编号，没有是 0。 */
+    private fun device(address: String): Int {
+        if (address.isNotEmpty()) for (dev in 1..DEVICES) if (text(DEVICE_ADDRESS, dev) == address) return dev
+        return 0
     }
 
     /** 上次投屏的那台手机的地址。没有记过就看配对表，只配对了一台那就是它，否则是空的。 */
@@ -1113,6 +1154,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
             state = "?蓝牙服务重启中"
             service = null
             registered = false
+            paged(0)
             near = 0
             parted = 0
             kept = false

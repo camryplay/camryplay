@@ -54,6 +54,7 @@ class BluetoothTest {
                 13 -> if (library) { r.writeInt(0); string(r, "Car MultiMedia") } else r.writeInt(-115)
                 16 -> if (library) { r.writeInt(0); string(r, "02:00:00:00:00:01") } else r.writeInt(-115)
                 27 -> if (phone > 0) { r.writeInt(0); r.writeInt(line(phone)) } else r.writeInt(-108)
+                43 -> { resumed++; r.writeInt(0) }
                 63 -> { calls.add(data.readInt()); r.writeInt(refuses) }
                 64 -> { cuts.add(data.readInt()); r.writeInt(0) }
                 65 -> { r.writeInt(0); r.writeInt(if (data.readInt() == phone) 1 else 0) }
@@ -121,6 +122,7 @@ class BluetoothTest {
     private val paged = ArrayList<Int>()        // 改设定招得车机去连的、不在场的手机
     private val calls = ArrayList<Int>()        // 叫车机去连过的手机
     private val cuts = ArrayList<Int>()         // 断开过哪些手机
+    private var resumed = 0                     // 车机自己的定时重连开回来过几次
     private var refuses = 0                     // 叫车机去连手机，它回什么
     private var inside = false                  // 手机连着热点
     private var daemon: Daemon? = null
@@ -181,6 +183,7 @@ class BluetoothTest {
         field("held").setInt(null, 0)
         field("called").setInt(null, 0)
         field("calling").setInt(null, 0)
+        field("paging").setInt(null, 0)
         field("port").setInt(null, -1)
         field("retries").setInt(null, 0)
         field("session").set(null, null)
@@ -314,6 +317,91 @@ class BluetoothTest {
         Bluetooth.name { name = it }
         settle()
         assertEquals("", name)
+    }
+
+    /** 重新打开 app，手机的蓝牙还没连上车机。 */
+    private fun powerOn() {
+        Prefs.lastPhone = "02:00:00:00:00:05"
+        Bluetooth.start(app)
+        bt = (field("bt").get(null) as Handler).looper
+        settle()
+    }
+
+    /** 上电时不等车机自己那 10 秒一次的重连，马上叫它去连上次那台；连上了接着连串口。 */
+    @Test
+    fun callsTheLastPhoneRightAfterPowerOn() {
+        stop()
+        powerOn()
+        assertEquals(listOf(5), calls)
+        assertEquals("自己去连的，不打扰用户", Session.IDLE, Session.state)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
+        settle(30_000)
+        assertEquals(0, resumed)
+        assertEquals(listOf(5), calls)
+    }
+
+    /** 上车时手机不在：要把车机自己的重连开回来，手机晚点来了照样能连上。 */
+    @Test
+    fun handsBackToTheCarWhenThePhoneIsNotThereAtPowerOn() {
+        stop()
+        powerOn()
+        daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        assertEquals(1, resumed)
+        repeat(3) { daemon!!.tell(0xcf, 5, -108, 0, 0, 0) }    // 车机自己每次没连上的
+        settle(30_000)
+        assertEquals("只开一次", 1, resumed)
+        assertEquals(Session.IDLE, Session.state)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
+    }
+
+    @Test
+    fun handsBackToTheCarWhenItRefusesOrNeverAnswers() {
+        stop()
+        refuses = -1
+        powerOn()
+        assertEquals(1, resumed)
+        stop()
+        refuses = 0
+        powerOn()
+        assertEquals(1, resumed)
+        settle(30_000)
+        assertEquals(2, resumed)
+    }
+
+    /** 上次投屏时断的电：还设定那一下车机就去连手机了，不叫第二遍；没连上一样要把重连开回来。 */
+    @Test
+    fun puttingTheSettingBackAlreadyCallsThePhone() {
+        stop()
+        settings[5] = 0x80
+        Undo.of(app).note(Undo.PROFILES, 5 shl 8 or 3)
+        powerOn()
+        assertEquals(3, settings[5])
+        assertEquals(listOf(5), paged)
+        assertTrue(calls.isEmpty())
+        daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        assertEquals(1, resumed)
+    }
+
+    @Test
+    fun leavesTheCarAloneAtPowerOnWithAutoConnectOff() {
+        stop()
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        powerOn()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun aPressWhileTheCarIsAlreadyCallingGoesOn() {
+        stop()
+        powerOn()
+        press()
+        assertEquals("不重复叫", listOf(5), calls)
+        assertEquals(Session.CONNECTING, Session.state)
+        daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        assertEquals(Session.FAILED, Session.state)
+        assertEquals(1, resumed)
     }
 
     /** 点了连接（空地址就是主页那个按钮）。 */
