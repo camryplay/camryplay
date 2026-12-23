@@ -23,7 +23,7 @@ class Lease(val ip: String, val mac: String, val host: String)
  * 系统 Wi-Fi 开着不动，网卡驱动和 wlan0 都不碰：在同一块 Wi-Fi 芯片上另建一块虚拟网卡（bcm1），热点跑在它上面。
  * （试过关掉系统 Wi-Fi、自己装驱动拿 wlan0：和系统抢同一个驱动，车机整机重启过两次。）
  *
- * 起来的顺序：建网卡 → hostapd → 切到 40 MHz → 配地址、登记路由、防火墙放行 → DHCP。
+ * 起来的顺序：防火墙放行、登记成本地网络 → 建网卡 → hostapd → 切到 40 MHz，同时配地址和路由 → DHCP。
  * 退出不用我们管：DHCP 程序握着一条连到 app 的连接，app 一没（退出、崩溃、被杀）它就退出；
  * 起它的那一小段 root 脚本接着把 hostapd 停掉、防火墙规则和路由撤掉、网卡停用，然后自己结束。
  *
@@ -81,7 +81,7 @@ object Hotspot {
         "case \"$(cat session 2>/dev/null)\" in \"\$B\") ;; *-*-*-*-*) rm -f session ;; esac; exit 0"
 
     /** 当场收拾：起到一半不成；或者一开始等完了 session 还在，说明上次起到一半 app 就没了，或者收拾的脚本被杀了。 */
-    internal const val STOP = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; rm -f session"
+    internal const val STOP = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; rm -f session addressed"
 
     /**
      * 建热点用的网卡：用博通的 wl 在 wlan0 那块芯片上建一个 AP 网卡（出来叫 wl0.几），改名 bcm1。
@@ -101,11 +101,13 @@ object Hotspot {
      * 不用等系统 Wi-Fi 的准备：上电时它要开三四秒，趁这时候先做。
      * hostapd 一启动就把自己降成 wifi 用户，读不了 app 的私有文件，所以先把配置抄进一个只有 wifi 用户能进的子目录
      * （还在 app 自己的目录里，别的应用读不到密码）。车机的防火墙默认全拦，在它的两条链上放行我们的网卡（v4、v6 各一套），
-     * 规则只认名字，网卡还没建也能加。
+     * 规则只认名字，网卡还没建也能加。在系统里把它登记成本地网络也一样（不登记的话，回给手机的包会被送去 4G）：
+     * 这一条系统要连带改两套防火墙，是配地址那几条里最重的，也放在这里做。
      */
-    internal const val PREPARE = "cd $RUN || exit 1; mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
+    internal const val PREPARE = "cd $RUN || exit 1; rm -f addressed; mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
         "iptables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && iptables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT && " +
-        "ip6tables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT"
+        "ip6tables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT && " +
+        "ndc network interface add local $IFACE"
 
     /**
      * hostapd 自己转到后台。它的输出进系统日志，不进文件。
@@ -114,9 +116,12 @@ object Hotspot {
      */
     internal const val HOSTAPD = "/system/bin/hw/hostapd -B $RUN/ap/hostapd.conf > /dev/null 2>&1"
 
-    /** 配地址；在系统的路由里把这块网卡登记成本地网络，不然回给手机的包会被送去 4G。 */
-    internal const val ADDRESS_UP = "ifconfig $IFACE $ADDRESS netmask 255.255.255.0 up && ndc network interface add local $IFACE && " +
+    /** 地址和路由。要 hostapd 起来以后才能配：它会把网卡停一下，路由跟着没了。 */
+    private const val ROUTES = "ifconfig $IFACE $ADDRESS netmask 255.255.255.0 up && " +
         "ndc network route add local $IFACE 192.168.50.0/24 && ndc network route add local $IFACE fe80::/64"
+
+    /** 配地址和路由。切 40 MHz 的时候已经一起配好了的（留了 addressed 这个记号）就不再配。 */
+    internal const val ADDRESS_UP = "cd $RUN || exit 1; if [ -e addressed ]; then rm -f addressed; else $ROUTES; fi"
 
     /** 等 hostapd 真的开始广播（最多 3 秒）：它转到后台时还没开始，这时就把名称和密码给手机，手机会找不到。 */
     internal const val ON_AIR = "i=0; while [ \"$(cat $NET/$IFACE/operstate)\" != up ]; do [ \$i -lt 30 ] || exit 1; sleep 0.1; i=$((i+1)); done"
@@ -124,8 +129,9 @@ object Hotspot {
     /**
      * 让芯片把 5 GHz 的热点从 20 MHz 换成 40 MHz（149 和 153 信道并着用）。要停一下广播，连着的手机会掉，所以只在起热点时做。
      * 实测从起 hostapd 到换完 0.5 秒，比直接按 40 MHz 起快 0.3 秒。没换成的话还是 20 MHz，照样能用。
+     * 两件事不相干，地址和路由趁这时候在旁边一起配，配好了留个记号。
      */
-    internal const val WIDEN = "$ON_AIR; W=\"/system/bin/wl -i $IFACE\"; { \$W bss down; \$W chanspec 149l; \$W bss up; } > /dev/null 2>&1; \$W chanspec | grep -q 149l"
+    internal const val WIDEN = "cd $RUN || exit 1; ( $ROUTES && touch addressed ) > /dev/null 2>&1 & $ON_AIR; W=\"/system/bin/wl -i $IFACE\"; { \$W bss down; \$W chanspec 149l; \$W bss up; } > /dev/null 2>&1; \$W chanspec | grep -q 149l; R=$?; wait; exit \$R"
 
     /**
      * 手机一直进不来时记下热点当时的样子：hostapd 说了什么、网卡通没通、在哪个信道、国家码、连着谁。

@@ -72,6 +72,20 @@ class HotspotTest {
         assertEquals("ssid=Toyota-1A2B\n", File(dir, "hostapd.conf").readText())
     }
 
+    /** 最重的登记放在等系统 Wi-Fi 时做；地址和路由跟切 40 MHz 一起配，没配成或者 2.4 GHz 不切的，轮到它自己时再配。 */
+    @Test
+    fun addressIsReadyByTheTimeItIsWider() {
+        val register = "ndc network interface add local bcm1"
+        val route = "ndc network route add local bcm1 192.168.50.0/24"
+        assertTrue(Hotspot.PREPARE.contains(register))
+        for (c in listOf(Hotspot.WIDEN, Hotspot.ADDRESS_UP)) {
+            assertFalse(c, c.contains(register))
+            assertTrue(c, c.contains(route))
+        }
+        assertTrue("上次的记号不能算数", Hotspot.PREPARE.contains("rm -f addressed"))
+        assertTrue(Hotspot.STOP.contains("ndc network interface remove local bcm1"))
+    }
+
     @Test
     fun cleansUpWhenAStepFails() {
         for (step in listOf(Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, "dhcp")) {
