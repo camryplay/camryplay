@@ -57,10 +57,11 @@ object Hotspot {
 
     /**
      * 收拾。在 [RUN] 里跑。hostapd 按命令行找（带着我们的配置文件的就是），不靠进程号文件：起不来的那次会把文件删掉，
-     * 之前留下的就再也找不到、一直占着网卡。方括号是为了不找到这段脚本自己。停了以后等它真的退出（最多 2 秒）；
+     * 之前留下的就再也找不到、一直占着网卡。方括号是为了不找到这段脚本自己。停了以后等它真的退出（最多 2 秒；
+     * 车机的 pgrep 找不到也返回成功，要看有没有输出，不然每次都等满，刚上电时要 10 秒）；
      * 然后撤掉防火墙放行、路由、地址，把网卡停用（不删，见上）。
      */
-    private const val DOWN = "H='[h]ostapd .*$RUN/ap/'; kill $(pgrep -f \"\$H\"); i=0; while pgrep -f \"\$H\" && [ \$i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; " +
+    private const val DOWN = "H='[h]ostapd .*$RUN/ap/'; kill $(pgrep -f \"\$H\"); i=0; while [ -n \"$(pgrep -f \"\$H\")\" ] && [ \$i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; " +
         "iptables -w -D CARNET_IN -i $IFACE -j ACCEPT; iptables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
         "ip6tables -w -D CARNET_IN -i $IFACE -j ACCEPT; ip6tables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
         "ndc network route remove local $IFACE 192.168.50.0/24; ndc network route remove local $IFACE fe80::/64; " +
@@ -72,9 +73,12 @@ object Hotspot {
     /**
      * 启动时先跑：上一个进程留下的那段脚本要是还在收拾，等它做完（最多 8 秒）。session 这个文件在、里面又是这次开机的编号，
      * 就是还没做完。是上次开机留下的（车机断电、重启，脚本没来得及删）就不等：那段脚本早没了，实测白等过 8 秒。
+     * 也不用收拾：断电后热点、网卡、防火墙的规则都没了，删掉记号就行（刚上电时收拾一遍要 2.3 秒）。
+     * 记号里不是编号的（起到一半）留着，照常收拾。
      */
     internal const val WAIT = "cd $RUN || exit 0; B=$(cat $BOOT); i=0; " +
-        "while [ \"$(cat session 2>/dev/null)\" = \"\$B\" ] && [ \$i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; exit 0"
+        "while [ \"$(cat session 2>/dev/null)\" = \"\$B\" ] && [ \$i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; " +
+        "case \"$(cat session 2>/dev/null)\" in \"\$B\") ;; *-*-*-*-*) rm -f session ;; esac; exit 0"
 
     /** 当场收拾：起到一半不成；或者一开始等完了 session 还在，说明上次起到一半 app 就没了，或者收拾的脚本被杀了。 */
     internal const val STOP = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; rm -f session"
@@ -94,22 +98,25 @@ object Hotspot {
         "ifconfig $IFACE down; M=$(cat $NET/wlan0/address); ip link set $IFACE address 02:\${M#*:}; [ -e $NET/$IFACE ]"
 
     /**
-     * hostapd 自己转到后台。它一启动就把自己降成 wifi 用户，读不了 app 的私有文件，所以先把配置抄进一个
-     * 只有 wifi 用户能进的子目录（还在 app 自己的目录里，别的应用读不到密码）。它的输出进系统日志，不进文件。
+     * 不用等系统 Wi-Fi 的准备：上电时它要开三四秒，趁这时候先做。
+     * hostapd 一启动就把自己降成 wifi 用户，读不了 app 的私有文件，所以先把配置抄进一个只有 wifi 用户能进的子目录
+     * （还在 app 自己的目录里，别的应用读不到密码）。车机的防火墙默认全拦，在它的两条链上放行我们的网卡（v4、v6 各一套），
+     * 规则只认名字，网卡还没建也能加。
+     */
+    internal const val PREPARE = "cd $RUN || exit 1; mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
+        "iptables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && iptables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT && " +
+        "ip6tables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT"
+
+    /**
+     * hostapd 自己转到后台。它的输出进系统日志，不进文件。
      * 5 GHz 也按 20 MHz 起：按 40 MHz 起的话它开播前要自己先扫一遍邻居，芯片停着扫描就起不来（实测 5 次成 0 次），
      * 放开又会撞上车机的扫描，晚两三秒。开播以后再切（[WIDEN]）。
      */
-    internal const val HOSTAPD = "cd $RUN && mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
-        "/system/bin/hw/hostapd -B $RUN/ap/hostapd.conf > /dev/null 2>&1"
+    internal const val HOSTAPD = "/system/bin/hw/hostapd -B $RUN/ap/hostapd.conf > /dev/null 2>&1"
 
-    /**
-     * 配地址；在系统的路由里把这块网卡登记成本地网络，不然回给手机的包会被送去 4G；
-     * 车机的防火墙默认全拦，在它的两条链上放行这块网卡（v4、v6 各一套）。
-     */
+    /** 配地址；在系统的路由里把这块网卡登记成本地网络，不然回给手机的包会被送去 4G。 */
     internal const val ADDRESS_UP = "ifconfig $IFACE $ADDRESS netmask 255.255.255.0 up && ndc network interface add local $IFACE && " +
-        "ndc network route add local $IFACE 192.168.50.0/24 && ndc network route add local $IFACE fe80::/64 && " +
-        "iptables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && iptables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT && " +
-        "ip6tables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT"
+        "ndc network route add local $IFACE 192.168.50.0/24 && ndc network route add local $IFACE fe80::/64"
 
     /** 等 hostapd 真的开始广播（最多 3 秒）：它转到后台时还没开始，这时就把名称和密码给手机，手机会找不到。 */
     internal const val ON_AIR = "i=0; while [ \"$(cat $NET/$IFACE/operstate)\" != up ]; do [ \$i -lt 30 ] || exit 1; sleep 0.1; i=$((i+1)); done"
@@ -209,7 +216,15 @@ object Hotspot {
                     asked = true
                     Logs.core("系统 Wi-Fi 没开，先把它打开")
                     if (!wifi.setWifiEnabled(true)) failed("车机的 Wi-Fi 打不开")
+                    else {
+                        val car = RealCar()
+                        val why = prepare(File(app.filesDir, "run"), conf(), car)
+                        Logs.core("热点先准备着：${car.steps}${why ?: "好了"}")
+                    }
                 } else {
+                    // 白准备了：放行的规则撤掉
+                    if (ready != null) Root.run(STOP)
+                    ready = null
                     failed("车机的 Wi-Fi 没有打开")
                 }
             }
@@ -314,27 +329,53 @@ object Hotspot {
         Bluetooth.proceed()
     }
 
+    private fun conf() = hostapdConf(IFACE, ssid(), passphrase(), Prefs[Prefs.BAND] == 0)
+
+    /** 真的车机。[steps] 记着每条命令用了多久，刚上电时慢在哪一步靠它看。 */
+    private class RealCar : Outside {
+        val steps = StringBuilder()
+
+        override fun root(cmd: String): String? {
+            val t = SystemClock.uptimeMillis()
+            val why = Root.run(cmd)
+            val name = when (cmd) {
+                WAIT -> "等上次收拾"
+                STOP -> "收拾"
+                PREPARE -> "准备"
+                IFACE_UP -> "网卡"
+                HOSTAPD -> "hostapd"
+                WIDEN -> "切 40 MHz"
+                ADDRESS_UP -> "地址"
+                ON_AIR -> "确认广播"
+                else -> "DHCP"
+            }
+            steps.append(name).append(' ').append(SystemClock.uptimeMillis() - t).append("，")
+            return why
+        }
+
+        override fun listen(socket: File) {
+            link = DhcpLink(socket, {
+                Logs.core("手机已入网：${it.ip} ${it.host}")
+                Bluetooth.entered()
+            }, ::dhcpGone).also { it.open() }
+            // 从这里起一两秒就好：蓝牙那边不用等，先去连手机、过鉴权
+            started = true
+            Bluetooth.proceed()
+        }
+
+        override fun joined() = link?.ready?.await(3, TimeUnit.SECONDS) == true
+        override fun hangUp() {
+            link?.close()
+        }
+    }
+
     private fun bring(app: Context) {
         val t = SystemClock.uptimeMillis()
         val band5 = Prefs[Prefs.BAND] == 0
         problem = ""
-        val why = bring(File(app.filesDir, "run"), hostapdConf(IFACE, ssid(), passphrase(), band5), band5, object : Outside {
-            override fun root(cmd: String) = Root.run(cmd)
-            override fun listen(socket: File) {
-                link = DhcpLink(socket, {
-                    Logs.core("手机已入网：${it.ip} ${it.host}")
-                    Bluetooth.entered()
-                }, ::dhcpGone).also { it.open() }
-                // 从这里起一两秒就好：蓝牙那边不用等，先去连手机、过鉴权
-                started = true
-                Bluetooth.proceed()
-            }
-
-            override fun joined() = link?.ready?.await(3, TimeUnit.SECONDS) == true
-            override fun hangUp() {
-                link?.close()
-            }
-        })
+        val car = RealCar()
+        val why = bring(File(app.filesDir, "run"), conf(), band5, car)
+        Logs.core("热点各步用时：${car.steps}")
         if (why == null) {
             up = true
             quiet = true        // [IFACE_UP] 停的
@@ -371,19 +412,40 @@ object Hotspot {
     /** 这次起的热点换成 40 MHz 了没有。 */
     private var wide = false
 
-    /** 起热点的步骤。null 是起来了，否则是原因。 */
-    internal fun bring(dir: File, conf: String, band5: Boolean, o: Outside): String? {
+    /** 已经按这份配置准备好了（[PREPARE]），还没开始起。只在 hotspot 线程上用。 */
+    private var ready: String? = null
+
+    /** 起热点以前的准备，不用等系统 Wi-Fi。null 是好了，否则是原因。 */
+    internal fun prepare(dir: File, conf: String, o: Outside): String? {
+        ready = null
         o.root(WAIT)?.let { return "root 通道用不了：$it" }
         if (File(dir, "session").exists()) o.root(STOP)
         try {
             dir.mkdirs()
             dir.setExecutable(true, false)   // hostapd（wifi 用户）要穿过这一层进它自己的子目录
             File(dir, "hostapd.conf").writeText(conf)
-            o.listen(File(dir, "dhcp.sock"))
             // 从这里到 [SERVE] 之间 app 要是没了，没有人收拾：留个记号，下次一打开先收拾
             File(dir, "session").writeText("起到一半")
         } catch (e: IOException) {
+            return "写不了运行目录：${e.message}"
+        }
+        if (o.root(PREPARE) != null) {
+            o.root(STOP)
+            return "配置或防火墙没弄好"
+        }
+        ready = conf
+        return null
+    }
+
+    /** 起热点的步骤。没准备过、或者准备好以后设置又改了，就先准备。null 是起来了，否则是原因。 */
+    internal fun bring(dir: File, conf: String, band5: Boolean, o: Outside): String? {
+        if (ready != conf) prepare(dir, conf, o)?.let { return it }
+        ready = null
+        try {
+            o.listen(File(dir, "dhcp.sock"))
+        } catch (e: IOException) {
             o.hangUp()
+            o.root(STOP)
             return "写不了运行目录：${e.message}"
         }
         var problem = if (o.root(IFACE_UP) != null) "建不出热点用的网卡" else if (o.root(HOSTAPD) != null) "hostapd 起不来" else ""

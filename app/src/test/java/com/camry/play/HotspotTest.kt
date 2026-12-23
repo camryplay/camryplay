@@ -47,14 +47,34 @@ class HotspotTest {
     fun comesUpInOrder() {
         val u = Unit()
         assertNull(bring(u))
-        assertEquals(listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE), u.commands)
+        assertEquals(listOf(Hotspot.WAIT, Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE), u.commands)
         assertTrue(u.listening)
+        assertEquals("ssid=Toyota-1A2B\n", File(dir, "hostapd.conf").readText())
+    }
+
+    /** 上电时系统 Wi-Fi 还在开：先准备，开好了接着起，不重做；中间改了设置就按新的重来。 */
+    @Test
+    fun preparesWhileTheWifiIsStillOpening() {
+        val u = Unit()
+        assertNull(Hotspot.prepare(dir, "ssid=Toyota-1A2B\n", u))
+        assertEquals(listOf(Hotspot.WAIT, Hotspot.PREPARE), u.commands)
+        assertFalse("还没起，不能让蓝牙去连手机", u.listening)
+        u.commands.clear()
+        assertNull(bring(u))
+        assertEquals(Hotspot.IFACE_UP, u.commands.first())
+        assertFalse(u.commands.contains(Hotspot.PREPARE))
+
+        File(dir, "session").delete()
+        assertNull(Hotspot.prepare(dir, "ssid=old\n", u))
+        u.commands.clear()
+        assertNull(bring(u))
+        assertEquals("旧的规则先撤掉，不加两遍", listOf(Hotspot.WAIT, Hotspot.STOP, Hotspot.PREPARE), u.commands.take(3))
         assertEquals("ssid=Toyota-1A2B\n", File(dir, "hostapd.conf").readText())
     }
 
     @Test
     fun cleansUpWhenAStepFails() {
-        for (step in listOf(Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, "dhcp")) {
+        for (step in listOf(Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, "dhcp")) {
             val u = Unit()
             u.failing = step
             u.dhcpJoins = step != "dhcp"
@@ -77,7 +97,7 @@ class HotspotTest {
         u = Unit()
         u.failing = "listen"
         assertTrue(bring(u)!!.startsWith("写不了运行目录"))
-        assertEquals(listOf(Hotspot.WAIT), u.commands)
+        assertEquals(listOf(Hotspot.WAIT, Hotspot.PREPARE, Hotspot.STOP), u.commands)
     }
 
     @Test
@@ -87,7 +107,7 @@ class HotspotTest {
         File(dir, "session").writeText("")
         var u = Unit()
         assertNull(bring(u))
-        assertEquals(listOf(Hotspot.WAIT, Hotspot.STOP, Hotspot.IFACE_UP), u.commands.take(3))
+        assertEquals(listOf(Hotspot.WAIT, Hotspot.STOP, Hotspot.PREPARE), u.commands.take(3))
         // 上一次收拾完了（session 没了）：不用再收拾
         File(dir, "session").delete()
         u = Unit()
@@ -96,7 +116,7 @@ class HotspotTest {
         // 刚才那次起到一半 app 就没了（记号还在）：同样先收拾，不然留下的 hostapd 占着网卡，以后都起不来
         u = Unit()
         assertNull(bring(u))
-        assertEquals(listOf(Hotspot.WAIT, Hotspot.STOP, Hotspot.IFACE_UP), u.commands.take(3))
+        assertEquals(listOf(Hotspot.WAIT, Hotspot.STOP, Hotspot.PREPARE), u.commands.take(3))
     }
 
     /** 收拾时能认出留下的 hostapd（现在的和 0.1.5 以前的写法），认不出别的，也认不出收拾的脚本自己。 */
@@ -108,6 +128,33 @@ class HotspotTest {
         assertTrue(find.containsMatchIn("/system/bin/hw/hostapd -B $run/ap/hostapd.conf"))
         assertTrue(find.containsMatchIn("/system/bin/hw/hostapd -B -P $run/ap/hostapd.pid $run/ap/hostapd.conf"))
         for (other in listOf("/system/bin/hostapd /data/misc/wifi/hostapd.conf", "/system/bin/hw/wpa_supplicant -iwlan0", Hotspot.STOP, Hotspot.SERVE)) assertFalse(other, find.containsMatchIn(other))
+    }
+
+    /** 断电前留下的记号直接删掉，不收拾；这次开机留下的、起到一半的都留着，等着收拾。真的跑一遍这段脚本。 */
+    @Test
+    fun onlyAMarkFromAnEarlierPowerOnIsDropped() {
+        val dir = tmp.newFolder()
+        val now = "7682da31-520e-43e3-ba2d-73b63aac1b0e"
+        val boot = File(dir, "boot").apply { writeText("$now\n") }
+        val script = Hotspot.WAIT.replace(Regex("^cd \\S+"), "cd $dir").replace("/proc/sys/kernel/random/boot_id", boot.path).replace("-lt 40", "-lt 1")
+        fun kept(mark: String): Boolean {
+            val f = File(dir, "session").apply { writeText(mark) }
+            assertEquals(0, ProcessBuilder("sh", "-c", script).start().waitFor())
+            return f.exists()
+        }
+        assertFalse("上次上电的", kept("11111111-2222-3333-4444-555555555555\n"))
+        assertTrue("这次的", kept("$now\n"))
+        assertTrue("起到一半", kept("起到一半"))
+        assertTrue("空的", kept(""))
+    }
+
+    /** 车机的 pgrep 找不到进程也返回成功：当条件用的话每次都等满。 */
+    @Test
+    fun cleanupDoesNotTrustPgrepsExitCode() {
+        for (c in listOf(Hotspot.STOP, Hotspot.SERVE)) {
+            assertFalse(c, Regex("(while|if|&&) pgrep").containsMatchIn(c))
+            assertTrue(c, c.contains("while [ -n \"\$(pgrep -f \"\$H\")\" ] && [ \$i -lt 20 ]"))
+        }
     }
 
     /** 投屏中 app 没了：收拾的那段脚本要让芯片恢复扫描，不然系统 Wi-Fi 一直搜不到网。 */
@@ -139,19 +186,19 @@ class HotspotTest {
     @Test
     fun rootCommandsCarryNothingFromOutside() {
         // 热点名和密码只进配置文件；命令是固定的那几条，里面只有写死的路径和数字
-        val all = listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
+        val all = listOf(Hotspot.WAIT, Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
         val u = Unit()
         Hotspot.bring(dir, Hotspot.hostapdConf("bcm1", "x; reboot #", "pass\$(reboot)word", true), true, u)
         assertTrue(all.containsAll(u.commands))
         for (c in all) assertFalse(c, c.contains("reboot") || c.contains("Toyota"))
         // 每条都只在 app 自己的目录里动文件
-        for (c in listOf(Hotspot.HOSTAPD, Hotspot.SERVE, Hotspot.STOP)) assertTrue(c, c.startsWith("cd /data/data/com.gtmc.app.fengyunyx.b819/files/run "))
+        for (c in listOf(Hotspot.PREPARE, Hotspot.SERVE, Hotspot.STOP)) assertTrue(c, c.startsWith("cd /data/data/com.gtmc.app.fengyunyx.b819/files/run "))
     }
 
     @Test
     fun leavesTheSystemsOwnWifiAlone() {
         // 系统 Wi-Fi 的开关、网卡驱动、wlan0 的状态都不动：wlan0 只在建网卡时当「在哪块芯片上建」用，和读它的地址
-        val all = listOf(Hotspot.WAIT, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
+        val all = listOf(Hotspot.WAIT, Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, Hotspot.STOP)
         for (c in all) for (bad in listOf("svc wifi", "insmod", "rmmod", "unbind", "ifconfig wlan0", "ip link set wlan0", "pkill", "killall")) assertFalse("$bad：$c", c.contains(bad))
         for (c in all - Hotspot.IFACE_UP) assertFalse(c, c.replace(Hotspot.RESUME, "").contains("wlan0"))
         // 这块芯片的固件：删虚拟网卡会死，有一块时再建一块也会死。不删；建之前先看有没有
@@ -159,7 +206,7 @@ class HotspotTest {
         assertEquals(1, Regex("interface_create").findAll(Hotspot.IFACE_UP).count())
         assertTrue(Hotspot.IFACE_UP.indexOf("if [ -z \"\$N\" ]; then /system/bin/wl") > Hotspot.IFACE_UP.indexOf("wl0.*"))
         // 防火墙：加了几条，收拾时就删几条，只认我们自己的网卡
-        val added = Regex("tables -w -I (\\S+) 1 (-[io] bcm1 -j ACCEPT)").findAll(Hotspot.ADDRESS_UP).map { it.groupValues[1] + " " + it.groupValues[2] }.toList()
+        val added = Regex("tables -w -I (\\S+) 1 (-[io] bcm1 -j ACCEPT)").findAll(Hotspot.PREPARE).map { it.groupValues[1] + " " + it.groupValues[2] }.toList()
         val removed = Regex("tables -w -D (\\S+) (-[io] bcm1 -j ACCEPT)").findAll(Hotspot.STOP).map { it.groupValues[1] + " " + it.groupValues[2] }.toList()
         assertEquals(4, added.size)
         assertEquals(added, removed)
