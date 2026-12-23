@@ -89,7 +89,7 @@ object Logs {
     @Volatile
     var verbose = false
 
-    /** 有新日志时在主线程调一次，最多每 200 毫秒一次。只在主线程设置。 */
+    /** 有新日志时在主线程调一次，最多每半秒一次：投屏时日志多，日志页刷得太勤会和声音抢处理器。只在主线程设置。 */
     var onChange: Runnable? = null
 
     private val main = Handler(Looper.getMainLooper())
@@ -126,7 +126,7 @@ object Logs {
         if (writing) synchronized(lock) { lock.notify() }
         if (!pending) {
             pending = true
-            main.postDelayed(notify, 200)
+            main.postDelayed(notify, 500)
         }
     }
 

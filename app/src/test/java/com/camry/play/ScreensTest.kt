@@ -1,9 +1,14 @@
 package com.camry.play
 
 import android.content.Intent
+import android.database.DataSetObserver
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ListView
+import android.widget.TextView
 import com.camry.play.carplay.AirPlay
 import com.camry.play.carplay.Identity
 import com.camry.play.carplay.Info
@@ -19,6 +24,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
+import java.time.Duration
 
 /**
  * 不连车机，把每一屏按 1280×720、160 dpi 画成图片，放在 build/screens 下面给人看。
@@ -43,6 +49,45 @@ class ScreensTest {
         dir.mkdirs()
         FileOutputStream(File(dir, "$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         controller.pause().stop().destroy()
+    }
+
+    /** 日志页：看着「核心」时，只进「全部」的日志不让列表重画；核心有新的才重画，很长的行只排前面一段。 */
+    @Test
+    fun logPageRedrawsOnlyWhenItsOwnLinesChange() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        Prefs[Prefs.DEBUG] = 1
+        Logs.clear()
+        Logs.core("第一行")
+        a.show(7)
+        val main = shadowOf(Looper.getMainLooper())
+        main.idleFor(Duration.ofSeconds(1))
+        val list = find(a.window.decorView)!!
+        var redraws = 0
+        list.adapter.registerDataSetObserver(object : DataSetObserver() {
+            override fun onChanged() { redraws++ }
+        })
+        repeat(5) {
+            Logs.v { "解码参数 32 字节" }
+            main.idleFor(Duration.ofSeconds(1))
+        }
+        assertEquals(0, redraws)
+        assertEquals(1, list.adapter.count)
+        repeat(5) { Logs.core("长".repeat(4000)) }
+        main.idleFor(Duration.ofSeconds(1))
+        assertEquals("凑在一起只重画一次", 1, redraws)
+        assertEquals(6, list.adapter.count)
+        val row = list.adapter.getView(5, null, list) as ViewGroup
+        assertEquals(160, (row.getChildAt(2) as TextView).text.length)
+        Logs.clear()
+        main.idleFor(Duration.ofSeconds(1))
+        assertEquals(0, list.adapter.count)
+        Prefs[Prefs.DEBUG] = 0
+    }
+
+    private fun find(v: View): ListView? {
+        if (v is ListView) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+        return null
     }
 
     /** 时间轴：某一段再长也只占一半，别的段看得清；没有哪段过半时还是照实际比例。 */

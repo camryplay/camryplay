@@ -17,6 +17,9 @@ import com.camry.play.R
 
 private const val SHOWN = 400
 
+/** 一行在屏幕上最多排这么多字，够占满一行了。有的日志几千字，每次重画都整行排一遍太慢。 */
+private const val WIDE = 160
+
 /** 日志：一条按时间排的流。核心 / 全部的切换只在调试模式开着时有。 */
 fun logPage(a: MainActivity): Page {
     val c = Theme.c
@@ -43,7 +46,8 @@ fun logPage(a: MainActivity): Page {
             val tone = cur.tone[i].toInt()
             r.getChildAt(1).visibility = if (tone == Logs.WARN) View.VISIBLE else View.GONE
             val t = r.getChildAt(2) as TextView
-            t.text = cur.text[i]
+            val s = cur.text[i]!!
+            t.text = if (s.length > WIDE) s.substring(0, WIDE) else s
             t.setTextColor(if (tone == Logs.WARN) c.warn else if (tone == Logs.OK) c.ok else c.tx)
             return r
         }
@@ -57,11 +61,18 @@ fun logPage(a: MainActivity): Page {
     list.adapter = adapter
 
     val counts = a.label("", 20, c.mu)
+    var ring: LogRing? = null
+    var seq = 0
     fun load() {
-        val ring = if (coreOnly) Logs.core else Logs.all
-        cur.from = ring.seq - SHOWN
-        ring.read(cur)
-        adapter.notifyDataSetChanged()
+        val now = if (coreOnly) Logs.core else Logs.all
+        // 看着「核心」时，来的多半是只进「全部」的：列表没变就不重画
+        if (now !== ring || now.seq != seq) {
+            ring = now
+            seq = now.seq
+            cur.from = seq - SHOWN
+            now.read(cur)
+            adapter.notifyDataSetChanged()
+        }
         counts.text = if (debug) "核心 ${Logs.core.seq} 行 · 全部 ${Logs.all.seq} 行" else "开启后记录全部日志，可导出"
     }
     val onLog = Runnable { if (!paused) load() }
