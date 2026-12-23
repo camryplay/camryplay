@@ -9,7 +9,12 @@ public class MeterServiceController {
     public static final List<String> seen = new ArrayList<>();
     public static volatile boolean accept = true;
 
+    /** 登记进来的监听器，测试拿它装作仪表来叫。 */
+    public static volatile java.lang.ref.WeakReference<MeterServiceListener> listener;
+
     public static MeterServiceController getInstance() { return it; }
+
+    public void registerMeterServiceListener(java.lang.ref.WeakReference<MeterServiceListener> l) { listener = l; }
 
     public boolean setAudioIQTInfo(MeterAudioIQTInfo i) {
         synchronized (seen) { seen.add("track " + i.name + "|" + i.artist + "|" + i.album); }

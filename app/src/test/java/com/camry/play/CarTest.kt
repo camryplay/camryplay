@@ -40,6 +40,8 @@ class CarTest {
         fail("等不到：$what")
     }
 
+    private fun tick(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+
     /** 发一样东西，等结果回来。 */
     private fun result(send: ((String?) -> Unit) -> Unit): String? {
         var done = false
@@ -124,6 +126,23 @@ class CarTest {
 
         // ---- 仪表
         assertEquals("+已接上，地图是高德", Car.meterState)
+        // 仪表要求重发导航信息：记一行核心日志
+        settle("仪表回调") { MeterServiceController.listener != null }
+        val lines = Logs.core.seq
+        MeterServiceController.listener!!.get()!!.OnNotifySetNaviInfo()
+        assertTrue(Logs.core.seq > lines)
+        // HUD 上有箭头时把它补发一遍；收回以后就不补了
+        Car.turn(1, 350, "人民路")
+        settle("箭头") { seen().any { it.contains("dir=1002 exit=0 dist=350") } }
+        MeterServiceController.listener!!.get()!!.OnNotifySetNaviInfo()
+        tick(600)                                 // 测试里的时钟要人推
+        settle("补发") { seen().any { it.contains("dir=1002 exit=0 dist=350") } }
+        Car.clear("测试")
+        settle("收回") { seen().any { it.contains("navi state=2") } }
+        MeterServiceController.listener!!.get()!!.OnNotifySetNaviInfo()
+        tick(600)
+        Thread.sleep(50)
+        assertEquals(emptyList<String>(), seen())
         assertNull(result { Car.sendTurn(1, 350, "人民路", it) })
         assertEquals(listOf("navi state=1 guide=2 dir=1002 exit=0 dist=350 type=1 road=人民路 arrive=-1 draw=2 head=0.0"), seen())
         // 高德的环岛：进、出、第几个出口一律 1012，出口序号不填

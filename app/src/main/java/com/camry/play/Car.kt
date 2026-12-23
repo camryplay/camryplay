@@ -56,17 +56,31 @@ object Car : HudFeed.Out {
     @Volatile var voiceState = "?未接入"; private set
     val keyState: String get() = pal?.keys ?: "?未接入"
 
+    /** 仪表要求重发后等多久补发。原厂服务和我们同时收到通知，要排在它后面。 */
+    private const val RESEND_MS = 500L
+
     private val main = Handler(Looper.getMainLooper())
     private var car: Handler? = null
     private var pioneer: Pioneer? = null
     private var meter = false
+    private var meterAsks = false
     @Volatile private var pal: Pal? = null
     private var guard: SharedPreferences? = null
     // 上一次发转向失败的原因：同一个原因只记一次日志，免得导航时每秒一行
     private var turnProblem: String? = null
-    // HUD 上现在是哪个转向，没有是 -1。只在 HudFeed 的线程上用
-    private var shownTurn = -1
-    private var shownRoad = ""
+    // HUD 上现在是哪个转向，没有是 -1。HudFeed 的线程写，车机线程补发时读
+    @Volatile private var shownTurn = -1
+    @Volatile private var shownDistance = 0
+    @Volatile private var shownRoad = ""
+    /** 仪表要求重发时，等原厂那一次写完了，再把我们的箭头写回去。 */
+    private val resend = Runnable {
+        val m = shownTurn
+        if (m >= 0) {
+            Logs.core("HUD 补发：动作 $m，$shownDistance 米，$shownRoad")
+            sendTurn(m, shownDistance, shownRoad, ::turnResult)
+        }
+    }
+
     private val fromCar = object : Pioneer.Events, Pal.Events {
         override fun night(night: Boolean) {
             main.post { Car.night = night }
@@ -78,6 +92,13 @@ object Car : HudFeed.Out {
 
         override fun key(key: Int) {
             main.post { pressed(key) }
+        }
+
+        override fun meterAsks() {
+            Logs.core("仪表要求重发导航信息，原厂导航可能会盖掉 HUD 箭头")
+            val h = car ?: return
+            h.removeCallbacks(resend)
+            h.postDelayed(resend, RESEND_MS)
         }
 
         override fun source() = Route.refresh(pioneer)
@@ -127,6 +148,12 @@ object Car : HudFeed.Out {
             p.openMeter()
             meter = true
             "+已接上，地图是${if (p.amap()) "高德" else "腾讯"}"
+        }
+        // 接不上不影响别的，只是箭头被原厂盖掉时不会补发
+        if (meter && !meterAsks) attempt("meterAsks", "仪表回调") {
+            p.openMeterAsks(fromCar)
+            meterAsks = true
+            "+已接上"
         }
         if (nightState[0] != '+') nightState = attempt("night", "昼夜类库") {
             val now = p.openNight(fromCar)
@@ -263,6 +290,7 @@ object Car : HudFeed.Out {
         if (maneuver != shownTurn || road != shownRoad) {
             Logs.core("HUD ${if (shownTurn < 0) "显示" else "换成"}：动作 $maneuver，$distance 米，$road（车速 $speed）")
         }
+        shownDistance = distance
         shownRoad = road
         shownTurn = maneuver
         sendTurn(maneuver, distance, road, ::turnResult)

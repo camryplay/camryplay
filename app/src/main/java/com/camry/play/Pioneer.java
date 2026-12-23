@@ -14,6 +14,7 @@ import jp.pioneer.ceam.MediaManager.MediaListener;
 import jp.pioneer.ceam.MeterService.MeterAudioIQTInfo;
 import jp.pioneer.ceam.MeterService.MeterNaviInfo;
 import jp.pioneer.ceam.MeterService.MeterServiceController;
+import jp.pioneer.ceam.MeterService.MeterServiceListener;
 import jp.pioneer.ceam.handler.GpsChipsController;
 import jp.pioneer.ceam.handler.GpsChipsListener;
 import jp.pioneer.ceam.widget.MiscManager.MiscController;
@@ -37,6 +38,9 @@ final class Pioneer {
         /** 车速，km/h。 */
         void speed(int kmh);
 
+        /** 仪表服务要各家把导航信息重发一遍。 */
+        void meterAsks();
+
         /** 车机的音源换了。 */
         void source();
 
@@ -50,6 +54,8 @@ final class Pioneer {
 
     private MeterServiceController meter;
     private SettingServerController setting;
+    private MeterServiceListener meterListener;
+    private WeakReference<MeterServiceListener> meterRef;
     private final MeterNaviInfo navi = new MeterNaviInfo();
     private final MeterAudioIQTInfo track = new MeterAudioIQTInfo();
 
@@ -70,6 +76,21 @@ final class Pioneer {
     void openMeter() {
         setting = SettingServerController.getInstance();
         meter = MeterServiceController.getInstance();
+    }
+
+    /**
+     * 开始收仪表服务的「重发导航信息」。原厂的 ThirdPartyService 收到它会把车机自带导航的状态写给仪表，
+     * 自带导航没在用时写的是「不在导航」，会盖掉我们的箭头。回调在调用这个方法的线程上。
+     */
+    void openMeterAsks(final Events events) {
+        meterListener = new MeterServiceListener() {
+            @Override
+            public void OnNotifySetNaviInfo() {
+                events.meterAsks();
+            }
+        };
+        meterRef = new WeakReference<>(meterListener);
+        meter.registerMeterServiceListener(meterRef);
     }
 
     /** 车机当前选的地图是不是高德。仪表只收和它一致的那套编号。读不到按高德。 */
