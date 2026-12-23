@@ -18,6 +18,8 @@ object Prefs {
     val METER_TRACK = Pref("meter_track", 1)   // 仪表曲目
     val VOICE_KEY = Pref("voice_key", 0)       // 0 Siri 1 车机语音
     val DUCK = Pref("duck", 1)                 // 播报降音
+    val NO_SPEECH = Pref("no_speech", 0)       // 禁用腾讯语音。这两项以系统里的实际情况为准，见 [Stock]
+    val NO_FLOW = Pref("no_flow", 0)           // 禁用爱趣听
     val TOP_BAR = Pref("top_bar", 0)
     val BOTTOM_BAR = Pref("bottom_bar", 0)
     val BAND = Pref("band", 0)                 // 0 = 5 GHz 1 = 2.4 GHz

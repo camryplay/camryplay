@@ -76,6 +76,8 @@ class MainActivity : Activity() {
             Prefs.APPEARANCE -> applyTheme()
             Prefs.TOP_BAR, Prefs.BOTTOM_BAR -> applyBars()
             Prefs.AUTO_START -> Boot.sync(this)
+            Prefs.NO_SPEECH -> Stock.SPEECH.sync(this) { if (page == MEDIA_PAGE) show(page) }
+            Prefs.NO_FLOW -> Stock.FLOW.sync(this) { if (page == MEDIA_PAGE) show(page) }
             Prefs.DEBUG -> {
                 Logs.verbose = Prefs.on(Prefs.DEBUG)
                 Logs.core(if (Logs.verbose) "调试模式已打开，开始记录全部日志" else "调试模式已关闭")
@@ -100,6 +102,7 @@ class MainActivity : Activity() {
         Cast.onShow = Runnable { showProjection() }
         Cast.onLeave = Runnable { hideProjection() }
         Session.listen(onSession)
+        for (s in Stock.values()) s.read(this)   // 赶在开始听设置之前：这里只是照实记下，不是用户拨的
         Prefs.listen(onPref)
         Boot.sync(this)     // 清过数据的话设置回到默认，接收器还停着
         Car.onNight = onNight
@@ -334,6 +337,7 @@ class MainActivity : Activity() {
             R.drawable.ic_link, R.drawable.ic_star, R.drawable.ic_screen, R.drawable.ic_nav, R.drawable.ic_music,
             R.drawable.ic_sliders, R.drawable.ic_pulse, R.drawable.ic_log,
         )
+        const val MEDIA_PAGE = 4
         const val LOG_PAGE = 7
     }
 }
