@@ -48,6 +48,7 @@ class HotspotWifiTest {
         Session.end()
         for (n in arrayOf("up", "started", "asked", "stale", "dialing", "active", "quiet")) f(n).setBoolean(null, false)
         f("problem").set(null, "")
+        f("reopened").setLong(null, -60_000L)
         Prefs.init(app)
     }
 
@@ -161,5 +162,58 @@ class HotspotWifiTest {
         assertEquals("正在开，不算失败", "", Hotspot.problem)
         turn(WifiManager.WIFI_STATE_ENABLED)
         assertTrue(Hotspot.problem, Hotspot.problem.startsWith("root 通道用不了"))
+    }
+
+    /** 投屏中被关掉：马上再打开；一分钟里又被关，就不和它抢。没在投屏时不管。 */
+    @Test
+    fun reopensWifiTurnedOffWhileCasting() {
+        shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_DISABLED)
+        Hotspot.start(app)
+        settle()
+        val h = f("handler").get(null) as Handler
+        val chip = Hotspot.chip
+        Hotspot.chip = { null }
+        fun casting() {
+            f("up").setBoolean(null, true)
+            Session.begin("iPhone", 0)
+            settle()
+        }
+        try {
+            casting()
+            turn(WifiManager.WIFI_STATE_DISABLED)
+            assertTrue("马上再打开", wifi.isWifiEnabled)
+            assertEquals("车机的 Wi-Fi 被关掉了，正在重新打开", Hotspot.problem)
+
+            // 命令发了、状态还没变，这时又来一条旧通知：不算没打开
+            turn(WifiManager.WIFI_STATE_DISABLED)
+            assertEquals("车机的 Wi-Fi 被关掉了，正在重新打开", Hotspot.problem)
+            // 过了八秒还关着，才算
+            f("up").setBoolean(null, false)
+            shadowOf(h.looper).idleFor(java.time.Duration.ofSeconds(9))
+            assertEquals("车机的 Wi-Fi 没有打开", Hotspot.problem)
+
+            // 一分钟里又被关：不再替它开
+            casting()
+            turn(WifiManager.WIFI_STATE_DISABLED)
+            assertFalse(wifi.isWifiEnabled)
+            assertEquals("车机的 Wi-Fi 没有打开", Hotspot.problem)
+
+            // 过了一分钟：可以再开
+            shadowOf(h.looper).idleFor(java.time.Duration.ofSeconds(61))
+            casting()
+            turn(WifiManager.WIFI_STATE_DISABLED)
+            assertTrue(wifi.isWifiEnabled)
+
+            // 没在投屏：不管
+            Session.end()
+            settle()
+            shadowOf(h.looper).idleFor(java.time.Duration.ofSeconds(61))
+            f("up").setBoolean(null, true)
+            turn(WifiManager.WIFI_STATE_DISABLED)
+            assertFalse(wifi.isWifiEnabled)
+        } finally {
+            Hotspot.chip = chip
+            Session.end()
+        }
     }
 }

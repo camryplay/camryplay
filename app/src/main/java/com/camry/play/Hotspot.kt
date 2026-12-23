@@ -134,6 +134,14 @@ object Hotspot {
     internal const val EXAMINE = "cd $RUN || exit 1; { logcat -d -v time -s hostapd | tail -n 12; echo \"网卡 $(cat $NET/$IFACE/operstate)\"; " +
         "wl -i $IFACE chanspec; wl -i $IFACE country; wl -i $IFACE assoclist; } > hotspot.txt 2>&1; chmod 644 hotspot.txt"
 
+    /**
+     * 投屏中系统 Wi-Fi 被关掉时记下来由：有没有谁发过开关命令（what=155656）、系统什么时候停的和起的 Wi-Fi 程序、
+     * 是不是那个程序自己断了、驱动报了什么错。只挑这几种行，里面没有 Wi-Fi 的名字和密码。
+     * 要两秒，等恢复完了再跑。系统日志不用查：这台车机不记 Wi-Fi 开关。
+     */
+    internal const val WHY_OFF = "cd $RUN || exit 1; { dumpsys wifi | grep -E 'what=155656|CMD_START_SUPPLICANT|CMD_STOP_SUPPLICANT|SUP_DISCONNECTION' | tail -n 16; " +
+        "dmesg | grep brcm | grep -v scan | tail -n 6; } > wifi.txt 2>&1; chmod 644 wifi.txt"
+
     /** 有没有设备正连着热点：有就成功。没有的话 assoclist 什么都不输出。 */
     internal const val OCCUPIED = "/system/bin/wl -i $IFACE assoclist | grep -q ."
 
@@ -189,6 +197,7 @@ object Hotspot {
      * （hostapd 和 DHCP 程序还活着，但已经是空壳）：这时把热点收掉，等它再开好，热点也跟着再起。
      * 这些通知都在 hotspot 这条线程上收，一件做完再收下一件。
      * 系统 Wi-Fi 没开的话替它开一次：这台车机平时就是开着的（原厂在开机约 3 分钟时自己开），我们只是可能比它早一步。
+     * 投屏中被关掉的话马上再打开，一分钟最多一次：真有谁要关着它，不和它抢。
      */
     fun start(context: Context) {
         val app = context.applicationContext
@@ -198,6 +207,7 @@ object Hotspot {
             // 看现在的状态，不看通知里带的：排着队的通知可能已经过时
             val now = wifi.wifiState
             val gone = !File("$NET/$IFACE").exists()
+            val casting = up && active      // 先记下：网卡可能已经没了，下面会把 up 清掉
             if (stale || up && gone) {
                 if (!gone) examine(File(app.filesDir, "run"))
                 up = false
@@ -212,7 +222,17 @@ object Hotspot {
             if (now == WifiManager.WIFI_STATE_ENABLED) {
                 if (!up) bring(app)
             } else if (now == WifiManager.WIFI_STATE_DISABLED || now == WifiManager.WIFI_STATE_UNKNOWN) {
-                if (!asked) {
+                val since = SystemClock.uptimeMillis() - reopened
+                if (since < OPENING_MS) return@Runnable     // 刚发了打开的命令，还没轮到；到时候 [recheck] 再看
+                if (casting && since >= REOPEN_MS) {
+                    asked = true
+                    reopened = SystemClock.uptimeMillis()
+                    val sent = wifi.setWifiEnabled(true)
+                    Logs.warn("投屏中车机的 Wi-Fi 被关掉了，开机 ${SystemClock.elapsedRealtime() / 1000} 秒，${if (sent) "马上再打开" else "打不开"}")
+                    failed(if (sent) "车机的 Wi-Fi 被关掉了，正在重新打开" else "车机的 Wi-Fi 打不开")
+                    handler.postDelayed(recheck, OPENING_MS)
+                    handler.postDelayed(tellWhy, WHY_MS)
+                } else if (!asked) {
                     asked = true
                     Logs.core("系统 Wi-Fi 没开，先把它打开")
                     if (!wifi.setWifiEnabled(true)) failed("车机的 Wi-Fi 打不开")
@@ -229,6 +249,8 @@ object Hotspot {
                 }
             }
         }
+        recheck = follow
+        tellWhy = Runnable { record(WHY_OFF, File(app.filesDir, "run/wifi.txt"), "车机 Wi-Fi") }
         again = Runnable {
             asked = false
             follow.run()
@@ -244,6 +266,22 @@ object Hotspot {
 
     /** 替系统开过一次 Wi-Fi 了。只在 hotspot 线程上用。 */
     private var asked = false
+
+    /** 发出打开的命令后，过这么久还关着才算没打开。系统要先装好驱动才改状态，平时三四秒。 */
+    private const val OPENING_MS = 8000L
+
+    /** 投屏中被关掉时，隔这么久才再替它打开一次。 */
+    private const val REOPEN_MS = 60_000L
+
+    /** 上次投屏中替它打开是什么时候。只在 hotspot 线程上用。 */
+    private var reopened = -REOPEN_MS
+
+    /** 打开的命令发出去一会儿以后，再看一眼开成了没有。 */
+    private var recheck = Runnable {}
+
+    /** 被关掉以后过这么久，记下是怎么被关的（[WHY_OFF]）。 */
+    private const val WHY_MS = 30_000L
+    private var tellWhy = Runnable {}
     private var handler: Handler? = null
     private var again = Runnable {}
 
@@ -311,13 +349,15 @@ object Hotspot {
         Logs.v { "Wi-Fi 扫描${if (quiet) "停着" else "开着"}" }
     }
 
-    private fun examine(dir: File) {
-        val out = File(dir, "hotspot.txt")
-        Root.run(EXAMINE)
+    private fun examine(dir: File) = record(EXAMINE, File(dir, "hotspot.txt"), "热点")
+
+    /** 跑一条把结果写进 [out] 的命令，抄进日志。 */
+    private fun record(cmd: String, out: File, what: String) {
+        Root.run(cmd)
         try {
-            for (l in out.readLines()) if (l.isNotBlank()) Logs.core("热点：$l")
+            for (l in out.readLines()) if (l.isNotBlank()) Logs.core("$what：$l")
         } catch (e: IOException) {
-            Logs.warn("热点的样子没记下来")
+            Logs.warn("${what}的样子没记下来")
         }
         out.delete()
     }
