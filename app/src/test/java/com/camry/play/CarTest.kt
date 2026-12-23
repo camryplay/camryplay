@@ -57,7 +57,7 @@ class CarTest {
         @Volatile var keyHandler: IBinder? = null
         @Volatile var speedListener: IBinder? = null
         @Volatile var vehicleListener: IBinder? = null
-        var speed = 62.4f
+        var speed = 17.3f                                  // 米每秒，62.28 km/h
         var dayNight = 1
 
         val input = object : Binder() {
@@ -221,8 +221,11 @@ class CarTest {
         settle("重新握手") { full.speedListener != null && Car.keyState == "+已注册" }
         settle("当前车速") { Car.speed == 62 }
         assertEquals("+适配层服务，现在 62 km/h", Car.speedText())
-        full.one(full.speedListener!!, "com.tencent.tai.pal.vehiclebasicinfo.ISpeedListenerAidl", 1) { it.writeFloat(87.6f) }
+        full.one(full.speedListener!!, "com.tencent.tai.pal.vehiclebasicinfo.ISpeedListenerAidl", 1) { it.writeFloat(24.4f) }
         assertEquals(88, Car.speed)
+        // 倒车是负的
+        full.one(full.speedListener!!, "com.tencent.tai.pal.vehiclebasicinfo.ISpeedListenerAidl", 1) { it.writeFloat(-1f) }
+        assertEquals(4, Car.speed)
     }
 
     @Test

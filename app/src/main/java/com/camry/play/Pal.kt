@@ -81,7 +81,7 @@ internal class Pal(private val car: Handler, private val events: Events) : Servi
             val vehicle = service(root, "com.tencent.tai.pal.VEHICLE_BASIC_INFO")
             speed = if (!wantSpeed) "?没用它" else if (vehicle == null || !support.optBoolean(SPEED_EVENTS)) "-车机不支持" else {
                 if (support.optBoolean("vehicleBasicInfo_getSpeed_supported")) {
-                    events.speed((ask(vehicle, VEHICLE, 6, null) { it.readFloat() } + 0.5f).toInt())
+                    events.speed(kmh(ask(vehicle, VEHICLE, 6, null) { it.readFloat() }))
                 }
                 ask(vehicle, VEHICLE, 11, { it.writeStrongBinder(speedListener) }) { }
                 "+已注册"
@@ -184,6 +184,9 @@ internal class Pal(private val car: Handler, private val events: Events) : Servi
         events.key(2)
     }
 
+    /** 它给的是米每秒，倒车是负的（原厂服务直接转芯片的值，车机上的腾讯地图也是乘 3.6 用）。 */
+    private fun kmh(speed: Float) = (Math.abs(speed) * 3.6f + 0.5f).toInt()
+
     private val speedListener = object : Binder() {
         init {
             attachInterface(null, SPEED_LISTENER)
@@ -192,7 +195,7 @@ internal class Pal(private val car: Handler, private val events: Events) : Servi
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code != 1) return super.onTransact(code, data, reply, flags)
             data.enforceInterface(SPEED_LISTENER)
-            events.speed((data.readFloat() + 0.5f).toInt())
+            events.speed(kmh(data.readFloat()))
             return true
         }
     }
