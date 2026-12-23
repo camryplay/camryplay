@@ -341,6 +341,53 @@ class BluetoothTest {
         assertEquals(listOf(5), calls)
     }
 
+    /** 上电时车机还没读出配对表：读出来了要补上，该改回去的设定也改回去，而且只补一次。 */
+    @Test
+    fun callsTheLastPhoneOnceThePairedListArrives() {
+        stop()
+        daemon!!.loaded = false
+        powerOn()
+        assertTrue(calls.isEmpty())
+        daemon!!.tell(0x69, 0, 0, 0, 0, 0)          // 还是空的
+        assertTrue(calls.isEmpty())
+        daemon!!.loaded = true
+        daemon!!.tell(0x69, 0, 0, 0, 0, 0)
+        assertEquals(listOf(5), calls)
+        daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        daemon!!.tell(0x69, 0, 0, 0, 0, 0)
+        assertEquals("只补一次", listOf(5), calls)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
+    }
+
+    @Test
+    fun putsTheSettingBackOnceThePairedListArrives() {
+        stop()
+        settings[5] = 0x80
+        Undo.of(app).note(Undo.PROFILES, 5 shl 8 or 3)
+        daemon!!.loaded = false
+        powerOn()
+        assertEquals(0x80, settings[5])
+        daemon!!.loaded = true
+        daemon!!.tell(0x69, 0, 0, 0, 0, 0)
+        assertEquals(3, settings[5])
+        assertEquals(-1, undo)
+    }
+
+    /** 从没投过屏、第一次配对也会来这条通知：不去打扰正在配对的手机。关着「自动连接」也不去连。 */
+    @Test
+    fun leavesANewlyPairedPhoneAlone() {
+        for (known in listOf(false, true)) {
+            stop()
+            daemon!!.loaded = false
+            powerOn()
+            if (known) Prefs[Prefs.AUTO_CONNECT] = 0 else Prefs.lastPhone = ""
+            daemon!!.loaded = true
+            daemon!!.tell(0x69, 0, 0, 0, 0, 0)
+            assertTrue(calls.isEmpty())
+        }
+    }
+
     /** 上车时手机不在：要把车机自己的重连开回来，手机晚点来了照样能连上。 */
     @Test
     fun handsBackToTheCarWhenThePhoneIsNotThereAtPowerOn() {

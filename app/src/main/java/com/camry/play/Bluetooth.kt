@@ -264,8 +264,12 @@ internal object Bluetooth : IBinder.DeathRecipient {
         }
     }
 
+    /** 配对表还是空的：上电时可能是车机还没读出来，读出来了会来通知（[BONDS]），那时再 [greet]。 */
+    private var blank = true
+
     /** 把我们登记成蓝牙服务的一个客户端，然后看一眼现在的状态。 */
     private fun join() {
+        blank = true
         val ret = call(JOIN, { it.writeInt(Process.myPid()); it.writeStrongBinder(notify); it.writeInt(CLIENT) }) {}
         if (ret != 0) {
             state = "-蓝牙服务不收我们（$ret）"
@@ -286,6 +290,11 @@ internal object Bluetooth : IBinder.DeathRecipient {
             phones()
             return dial(false)
         }
+        greet(last())
+    }
+
+    /** 收拾上次留下的，然后去连手机：已经连着车机的直接连串口，没有就叫车机去连地址是 [address] 的那台。 */
+    private fun greet(address: String) {
         // 上次没来得及收的：还连着的串口、没改回去的设定
         val closing = leftover()
         giveBack()
@@ -298,7 +307,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
         if (!Prefs.on(Prefs.AUTO_CONNECT)) return
         if (near <= 0) {
             // 手机还没连上：车机自己的重连每 10 秒才试一次，刚上电时要白等几秒，现在就叫它去连上次那台（上面还设定时已经叫过的不用）
-            if (left <= 0 && !wary && paging == 0) device(last()).let { if (it > 0) page(it) }
+            if (left <= 0 && !wary && paging == 0) device(address).let { if (it > 0) page(it) }
             return
         }
         if (closing) {
@@ -392,7 +401,8 @@ internal object Bluetooth : IBinder.DeathRecipient {
                 phones()
                 if ((dialing || wanted) && near == 0) closed("手机的蓝牙断开了")
             }
-            BONDS -> phones()
+            // 刚配对了新手机也会来，所以只叫上次投屏的那台，不去碰正在配对的
+            BONDS -> if (blank && near == 0 && port < 0 && !dialing) greet(Prefs.lastPhone) else phones()
             // 串口连接的结果：第一个数是端口，第二个 0 是连上了
             PORT_UP -> if (n[1] == 0) opened(n[0]) else closed("手机没有接（${n[1]}）")
             PORT_DOWN -> if (again && port < 0 && n[0] == APPLE_PORT) {
@@ -802,6 +812,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
             if (list.any { it.address == address }) continue
             list.add(Phone(text(DEVICE_NAME, dev).ifEmpty { address }, address, 0, number(DEVICE_CONNECTED, dev) == 1))
         }
+        blank = list.isEmpty()
         main.post {
             Link.phones.clear()
             Link.phones.addAll(list)
