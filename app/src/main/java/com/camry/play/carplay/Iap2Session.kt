@@ -215,7 +215,8 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             0xAA04 -> fail("手机不认鉴权芯片的签名")
             0xAA05 -> {
                 io.onStage(AUTHENTICATED)
-                subscribe()
+                // 蓝牙串口投屏时还留着，在那边也订的话，手机每秒要多发一份没人用的导航
+                if (cfg.tunnel) subscribe()
             }
             0x5702 -> sendWifi()
             0x4E0E -> sendWifi()                   // 手机报了它的传输标识之后要再发一次

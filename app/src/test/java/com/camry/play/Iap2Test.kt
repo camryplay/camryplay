@@ -363,16 +363,9 @@ class Iap2Test {
         assertArrayEquals(challenge, p.challenge)
         assertEquals("40 40 00 4A AA 03 00 44 00 00 5A", answer.copyOf(11).hex())
 
-        // 鉴权通过：订阅曲目和导航
-        val subs = p.say(0xAA05)
+        // 鉴权通过。蓝牙这条通道上什么都不订阅
+        assertTrue(p.say(0xAA05).isEmpty())
         assertEquals(listOf(Iap2Session.LINK, Iap2Session.AUTHENTICATED), p.stages)
-        assertEquals(
-            listOf(
-                "40 40 00 26 50 00 00 14 00 00 00 04 00 01 00 04 00 04 00 04 00 06 00 04 00 0C 00 0C 00 01 00 04 00 00 00 04 00 01",
-                "40 40 00 14 52 00 00 06 00 00 00 2A 00 04 00 01 00 04 00 02",
-            ),
-            subs.map { it.hex() },
-        )
 
         // 手机要热点信息
         val wifi = "40 40 00 2C 57 03 00 0E 00 01 43 61 6D 72 79 50 6C 61 79 00 00 0E 00 02 73 65 63 72 65 74 31 32 33 00 00 05 00 03 02 00 05 00 04 95"
@@ -407,6 +400,23 @@ class Iap2Test {
         assertNull(p.closed)
     }
 
+    /** 曲目和导航只在投屏隧道里订阅。 */
+    @Test
+    fun subscribesOnlyInTheTunnel() {
+        val p = Phone(tunnel = true, test = this)
+        p.s.start(0)
+        val syn = pkt(0xC0, 144, 99, 0, hex("01 04 FF FF 00 00 00 00 00 00 0A 00 02"))
+        p.s.onBytes(syn, 0, syn.size, 20)
+        p.raw.clear()
+        assertEquals(
+            listOf(
+                "40 40 00 26 50 00 00 14 00 00 00 04 00 01 00 04 00 04 00 04 00 06 00 04 00 0C 00 0C 00 01 00 04 00 00 00 04 00 01",
+                "40 40 00 14 52 00 00 06 00 00 00 2A 00 04 00 01 00 04 00 02",
+            ),
+            p.say(0xAA05).map { it.hex() },
+        )
+    }
+
     /** 热点还没起来：握手、鉴权照做，热点信息和投屏入口压着；起来了各补一条，次序不变。 */
     @Test
     fun keepsTheHotspotToItselfUntilItIsUp() {
@@ -414,7 +424,7 @@ class Iap2Test {
         p.s.hotspot(false, 0)
         p.sync()
         assertEquals(1, p.say(0x1D00).size)
-        assertEquals(2, p.say(0xAA05).size)
+        assertTrue(p.say(0xAA05).isEmpty())
         assertTrue(p.say(0x5702).isEmpty())
         assertTrue(p.say(0x5702).isEmpty())
         assertTrue(p.say(0x4300).isEmpty())
