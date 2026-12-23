@@ -1014,6 +1014,9 @@ internal object Bluetooth : IBinder.DeathRecipient {
     /** 投屏入口发出去，手机正常一两秒就来连。过了这么久没来就再发一次，最多 [CALLS] 次。 */
     private const val ANSWER_MS = 3_000L
     private const val CALLS = 3
+
+    /** 手机拿到热点的地址以后，35 次里 34 次在这之内就来连了。还没来多半是没理第一遍，早点再叫。 */
+    private const val SOON_MS = 1_200L
     private var called = 0
 
     /** 手机一直不来，已经替它重连过一遍了。 */
@@ -1040,11 +1043,11 @@ internal object Bluetooth : IBinder.DeathRecipient {
             if (!expecting) return@post
             expecting = false
             called = 0
-            if (!patient) return@post
+            val first = patient
             patient = false
-            main.post { Session.advise("") }
+            if (first) main.post { Session.advise("") }
             bt?.removeCallbacks(noShow)
-            bt?.postDelayed(noShow, ANSWER_MS)
+            bt?.postDelayed(noShow, if (first) ANSWER_MS else SOON_MS)
         }
     }
 

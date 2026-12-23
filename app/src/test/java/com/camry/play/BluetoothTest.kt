@@ -1093,6 +1093,28 @@ class BluetoothTest {
         assertTrue("以后按熟手机来", Prefs.met("02:00:00:00:00:04"))
     }
 
+    /** 熟手机进了热点：1.2 秒没来连就再叫，不等满 3 秒；这之内来了就不多叫。 */
+    @Test
+    fun callsAgainSoonAfterThePhoneIsIn() {
+        daemon!!.phoneUp(4)
+        credentialsSent()
+        phoneAnswers()
+        settle(900)
+        inside = true
+        Bluetooth.entered()
+        settle(1_100)
+        assertEquals("大多数这时已经来了", 0, field("called").getInt(null))
+        settle(200)
+        assertEquals("比原来的 3 秒早", 1, field("called").getInt(null))
+        settle(2_800)
+        assertEquals("以后还是隔 3 秒", 1, field("called").getInt(null))
+        settle(200)
+        assertEquals(2, field("called").getInt(null))
+        Bluetooth.joined()
+        settle(60_000)
+        assertEquals(0 to 1, hangups to dials)
+    }
+
     @Test
     fun givesUpOnANewPhoneWithoutRebuilding() {
         Prefs.met("02:00:00:00:00:04", false)
