@@ -202,8 +202,8 @@ object Audio {
             val mask = if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
             val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
             if (min <= 0) throw IllegalStateException("系统不支持 $rate Hz")
-            // 垫底：音乐 300 毫秒，提示音 80 毫秒，通话和语音 60 毫秒（要跟手，垫少一点）
-            val cushion = rate * (if (talk) 60 else if (music) 300 else 80) / 1000
+            // 垫底：音乐 300 毫秒，提示音和导航播报 150 毫秒，通话和语音 60 毫秒（要跟手，垫少一点）
+            val cushion = rate * (if (talk) 60 else if (music) 300 else 150) / 1000
             frameBytes = channels * 2
             // 缓冲的容量是垫底的三倍：垫底上面留出两倍的余量给一下子涌过来的包
             track = AudioTrack(
