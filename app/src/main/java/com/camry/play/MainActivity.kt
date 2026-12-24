@@ -9,6 +9,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.camry.play.ui.Btn
 import com.camry.play.ui.MATCH
@@ -276,7 +277,14 @@ class MainActivity : Activity() {
         headRight!!.removeAllViews()
         if (p.right != null) headRight!!.addView(p.right)
         content!!.removeAllViews()
-        content!!.addView(p.content, FrameLayout.LayoutParams(MATCH, MATCH))
+        content!!.addView(if (i == LOG_PAGE) p.content else scroll(p.content), FrameLayout.LayoutParams(MATCH, MATCH))
+    }
+
+    /** 一屏放不下（比如显示着顶栏）时能上下滑；放得下时和直接放进去一样。日志页自己是列表，不用包。 */
+    private fun scroll(v: View): View = ScrollView(this).apply {
+        isFillViewport = true
+        overScrollMode = View.OVER_SCROLL_NEVER
+        addView(v, FrameLayout.LayoutParams(MATCH, WRAP))
     }
 
     private fun sessionChanged() {

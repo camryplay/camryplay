@@ -8,6 +8,7 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
 import com.camry.play.carplay.AirPlay
 import com.camry.play.carplay.Identity
@@ -15,6 +16,7 @@ import com.camry.play.carplay.Info
 import com.camry.play.ui.Theme
 import com.camry.play.ui.Timeline
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -89,6 +91,34 @@ class ScreensTest {
         main.idleFor(Duration.ofSeconds(1))
         assertEquals(0, list.adapter.count)
         Prefs[Prefs.DEBUG] = 0
+    }
+
+    private fun scroller(page: Int): ScrollView {
+        val a = Robolectric.buildActivity(MainActivity::class.java, Intent().putExtra("demo", "ok").putExtra("page", page)).setup().get()
+        shadowOf(Looper.getMainLooper()).idle()
+        fun find(v: View): ScrollView? {
+            if (v is ScrollView) return v
+            if (v is ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
+            return null
+        }
+        return find(a.window.decorView)!!
+    }
+
+    /** 整屏时每一页都放得下，不会滑。 */
+    @Test
+    fun pagesFitOnTheFullScreen() {
+        for (p in 0..6) assertFalse("第 $p 页", scroller(p).canScrollVertically(1))
+    }
+
+    /** 矮一截（显示着顶栏）时放不下的页能滑到底，最后一行露全。 */
+    @Test
+    @Config(qualifiers = "w1280dp-h649dp-land-mdpi")
+    fun tallPageScrollsToTheEnd() {
+        val s = scroller(3)
+        assertTrue(s.canScrollVertically(1))
+        s.scrollTo(0, 10000)
+        assertFalse(s.canScrollVertically(1))
+        assertEquals(s.getChildAt(0).height, s.scrollY + s.height)
     }
 
     private fun find(v: View): ListView? {
@@ -244,7 +274,7 @@ class ScreensTest {
         for ((i, h) in listOf(1 to 84, 2 to 84, 4 to 72)) {
             a.show(i)
             shadowOf(Looper.getMainLooper()).idle()
-            val rows = page.getChildAt(0) as ViewGroup
+            val rows = (page.getChildAt(0) as ScrollView).getChildAt(0) as ViewGroup
             val last = rows.getChildAt(rows.childCount - 1)
             assertEquals(720 - 71 - 26 - 28 - 80, page.height)
             assertEquals("第 $i 页最后一行没被压扁", h, last.height)
