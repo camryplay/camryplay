@@ -85,8 +85,8 @@ android {
         // 最低版本就是车机的版本：只为这一台车机写。
         minSdk = 25
         targetSdk = 22
-        versionCode = 34
-        versionName = "0.1.33"
+        versionCode = 42
+        versionName = "0.2.5"
         ndk { abiFilters += "armeabi-v7a" }
     }
     buildTypes {
@@ -150,6 +150,14 @@ val btregBin = tasks.register<NativeBin>("btregBin") {
     out.set(layout.buildDirectory.dir("nativeBin/btreg"))
 }
 
+val meterBin = tasks.register<NativeBin>("meterBin") {
+    source.from("src/main/jni/meter.c")
+    clang.set(ndkBin.map { it.resolve("clang").path })
+    binName.set("meter")
+    shared.set(false)
+    out.set(layout.buildDirectory.dir("nativeBin/meter"))
+}
+
 val camryJni = tasks.register<NativeBin>("camryJni") {
     source.from("src/main/jni/crypto.c", "src/main/jni/i2c.c", "src/main/jni/opus.c")
     clang.set(ndkBin.map { it.resolve("clang").path })
@@ -161,6 +169,7 @@ val camryJni = tasks.register<NativeBin>("camryJni") {
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(dhcpBin, NativeBin::out)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(btregBin, NativeBin::out)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(meterBin, NativeBin::out)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(camryJni, NativeBin::out)
 }
 

@@ -104,21 +104,23 @@ class ScreensTest {
         return find(a.window.decorView)!!
     }
 
-    /** 整屏时除了「导航」（行数最多，要滑）每一页都放得下，不会滑。 */
+    /** 整屏时除了「导航」「媒体」（行数多，要滑）每一页都放得下，不会滑。 */
     @Test
     fun pagesFitOnTheFullScreen() {
-        for (p in 0..6) if (p != 3) assertFalse("第 $p 页", scroller(p).canScrollVertically(1))
+        for (p in 0..6) if (p != 3 && p != 4) assertFalse("第 $p 页", scroller(p).canScrollVertically(1))
     }
 
     /** 矮一截（显示着顶栏）时放不下的页能滑到底，最后一行露全。 */
     @Test
     @Config(qualifiers = "w1280dp-h649dp-land-mdpi")
     fun tallPageScrollsToTheEnd() {
-        val s = scroller(3)
-        assertTrue(s.canScrollVertically(1))
-        s.scrollTo(0, 10000)
-        assertFalse(s.canScrollVertically(1))
-        assertEquals(s.getChildAt(0).height, s.scrollY + s.height)
+        for (p in 3..4) {
+            val s = scroller(p)
+            assertTrue(s.canScrollVertically(1))
+            s.scrollTo(0, 10000)
+            assertFalse(s.canScrollVertically(1))
+            assertEquals(s.getChildAt(0).height, s.scrollY + s.height)
+        }
     }
 
     private fun find(v: View): ListView? {
@@ -271,7 +273,7 @@ class ScreensTest {
         MainActivity::class.java.getDeclaredField("topBar").apply { isAccessible = true }.setInt(a, 71)
         Prefs[Prefs.TOP_BAR] = 1
         val page = MainActivity::class.java.getDeclaredField("content").apply { isAccessible = true }.get(a) as ViewGroup
-        for ((i, h) in listOf(1 to 84, 2 to 84, 4 to 72)) {
+        for ((i, h) in listOf(1 to 84, 2 to 84, 5 to 72)) {
             a.show(i)
             shadowOf(Looper.getMainLooper()).idle()
             val rows = (page.getChildAt(0) as ScrollView).getChildAt(0) as ViewGroup

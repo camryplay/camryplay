@@ -96,6 +96,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     // 上一次发给仪表的曲目，只在主线程用
     private var sentTitle = ""
     private var sentArtist = ""
+    private var sentAlbum = ""
+    private val lyrics = Lyrics()
+    private var singing = false
 
     /** app 启动时在主线程调一次。 */
     fun start(context: Context) {
@@ -200,7 +203,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     /**
      * 方向盘按键：0 上一首、1 下一首、2 播放暂停。只在主线程调。
-     * 开着「双击上一首暂停」时，上一首要等 [DOUBLE_MS] 才发：先发的话第一下就已经换了歌。
+     * 开着「双击暂停」时，上一首要等 [DOUBLE_MS] 才发：先发的话第一下就已经换了歌。
      */
     fun mediaKey(key: Int) {
         val second = waiting
@@ -299,6 +302,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             Logs.core("手机 $phone 连上了投屏")
             sentTitle = ""
             sentArtist = ""
+            sentAlbum = ""
+            // 曲目可能比这一步先到：改好以后再发一遍，仪表才会重画
+            Meter.cast(true) { trackAgain() }
         }
     }
 
@@ -357,9 +363,12 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             Logs.core("投屏结束：$reason")
             main.removeCallbacks(darken)
             // 仪表上我们写过的曲目清掉；没写过就不碰，免得抹掉车机自己的
-            if (sentTitle.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack("", "", "", null)
+            val wrote = sentTitle.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)
             sentTitle = ""
             sentArtist = ""
+            sentAlbum = ""
+            // 先把名字和图标改回去再清，仪表才会用原来的重画。这中间又连上、已经有新曲目的话就不清了
+            Meter.cast(false) { if (sentTitle.isNotEmpty()) trackAgain() else if (wrote) Car.sendTrack("", "", "", null) }
             if (Session.state == Session.CONNECTING) {
                 Session.fail("投屏连接断了", reason, SystemClock.uptimeMillis())
             } else {
@@ -412,15 +421,33 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         val title = s.title
         val artist = s.artist
         val album = s.album
+        val duration = s.durationMs
+        val playing = s.playback == 1
         main.post {
+            // 歌词一句句换的时候这两项不变，不会刷屏
+            if (artist != Car.artist || album != Car.album) Logs.v { "手机报曲目：$title / $artist / $album，$duration 毫秒" }
             Car.title = title
             Car.artist = artist
             Car.album = album
-            // 播放进度每秒都会来一次，只有换了歌才发给仪表
-            if (title == sentTitle && artist == sentArtist) return@post
-            sentTitle = title
-            sentArtist = artist
-            if (title.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack(title, artist, album, null)
+            val sings = lyrics.track(title, artist, album, duration, playing)
+            if (sings != singing) {
+                singing = sings
+                Logs.v { if (sings) "歌名里是歌词：${lyrics.song} / ${lyrics.artist} / ${lyrics.album}" else "歌名里不是歌词" }
+            }
+            // 歌名里是歌词：换回真正的歌名、歌手、专辑。开着「仪表歌词」就第一行留着歌词，
+            // 没有专辑时第三行放歌名；仪表没开第三行就照手机给的（歌词、歌名），不然看不到歌名
+            val words = sings && Prefs.on(Prefs.METER_LYRICS)
+            val raw = !sings || words && !(Prefs.on(Prefs.METER_NAME) && Prefs.on(Prefs.METER_ALBUM))
+            val first = if (raw || words) title else lyrics.song
+            val second = if (raw) artist else lyrics.artist
+            val third = if (raw) album else if (words) lyrics.album.ifEmpty { lyrics.song } else lyrics.album
+            // 播放进度每秒都会来一次，只有内容变了才发给仪表
+            if (first == sentTitle && second == sentArtist && third == sentAlbum) return@post
+            sentTitle = first
+            sentArtist = second
+            sentAlbum = third
+            // 调试页在轮播图标时，歌名那行写着编号，先不盖掉
+            if (first.isNotEmpty() && Prefs.on(Prefs.METER_TRACK) && Meter.trial < 0) Car.sendTrack(first, second, third, null)
         }
     }
 
@@ -428,7 +455,12 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     fun trackAgain() {
         if (sentTitle.isEmpty() || !Prefs.on(Prefs.METER_TRACK)) return
         Logs.v { "仪表曲目补发：$sentTitle" }
-        Car.sendTrack(sentTitle, sentArtist, Car.album, null)
+        Car.sendTrack(sentTitle, sentArtist, sentAlbum, null)
+    }
+
+    /** 仪表的名字和图标刚改回去：让它重画。没有正在放的曲目就发空的，顺带清掉我们留下的。只在主线程调。 */
+    fun redraw() {
+        if (sentTitle.isEmpty() || !Prefs.on(Prefs.METER_TRACK)) Car.sendTrack("", "", "", null) else trackAgain()
     }
 
     override fun onCall(s: Iap2Session) {

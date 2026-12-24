@@ -6,7 +6,10 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.camry.play.Car
+import com.camry.play.Cast
 import com.camry.play.MainActivity
+import com.camry.play.Meter
+import com.camry.play.Prefs
 import com.camry.play.Probes
 import com.camry.play.R
 
@@ -266,12 +269,58 @@ private fun musicTab(a: MainActivity): View {
         left.add(r, MATCH, 76)
     }
     val result = a.label("", 20, c.mu, 500)
-    left.add(a.btn("发送到仪表", 0, Btn.PRI) {
-        Car.sendTrack(SAMPLE[0], SAMPLE[1], SAMPLE[2]) { e ->
-            result.text = if (e == null) "发送成功 · ${clockNow()}" else "发送失败：$e"
-            result.setTextColor(if (e == null) c.ok else c.bad)
+    var sent = false
+    var tour: Runnable? = null
+    fun stopTour() {
+        left.removeCallbacks(tour)
+        tour = null
+        Meter.trial = -1
+    }
+    // 名字和图标改好了再发曲目，仪表才会重画
+    fun send() {
+        stopTour()
+        sent = true
+        Meter.test(true) { why ->
+            if (left.isAttachedToWindow) Car.sendTrack(SAMPLE[0], SAMPLE[1], SAMPLE[2]) { e ->
+                result.text = if (e != null) "发送失败：$e" else if (why != null) "曲目发了，名字和图标没改成：$why" else "发送成功 · ${clockNow()}"
+                result.setTextColor(if (e == null && why == null) c.ok else c.bad)
+            }
         }
-    }, MATCH, 68, mt = 24)
+    }
+    // 把图标挨个换一遍，编号写在歌名那行：对着仪表录一段就能挑。完了换回选中的
+    fun startTour() {
+        sent = true
+        tour = object : Runnable {
+            var n = 0
+            override fun run() {
+                if (n > Meter.ICONS) return send()
+                Meter.trial = n
+                Meter.test(true) { why ->
+                    if (tour !== this || !left.isAttachedToWindow) return@test
+                    if (why != null) {
+                        stopTour()
+                        result.text = "图标没改成：$why"
+                        result.setTextColor(c.bad)
+                        return@test
+                    }
+                    Car.sendTrack("图标 $n", "", "", null)
+                    result.text = "图标 $n，一共到 ${Meter.ICONS}；再点一下停"
+                    result.setTextColor(c.mu)
+                    n++
+                    left.postDelayed(this, 2000)
+                }
+            }
+        }.also { it.run() }
+    }
+    val acts = a.row(10)
+    acts.add(a.btn("发送到仪表", 0, Btn.PRI) { send() }, 0, 68, 1f)
+    acts.add(a.btn("轮播图标") {
+        if (tour != null) send() else if (Prefs.on(Prefs.METER_NAME)) startTour() else {
+            result.text = "先在媒体页打开「仪表音源名」"
+            result.setTextColor(c.mu)
+        }
+    }, 0, 68, 1f)
+    left.add(acts, MATCH, WRAP, mt = 24)
     left.add(result, MATCH, WRAP, mt = 14)
 
     val right = a.col()
@@ -318,6 +367,11 @@ private fun musicTab(a: MainActivity): View {
     val body = a.row(64, Gravity.FILL_VERTICAL)
     body.add(left, 500, MATCH)
     body.add(right, 0, MATCH, 1f)
-    body.whileAttached({ Car.onKey = onKey; show() }, { Car.onKey = null })
+    body.whileAttached({ Car.onKey = onKey; show() }, {
+        Car.onKey = null
+        stopTour()
+        // 离开这一页就改回去。正在投屏的话 [Meter] 会留着，曲目换回正在放的
+        if (sent) Meter.test(false) { Cast.trackAgain() }
+    })
     return body
 }

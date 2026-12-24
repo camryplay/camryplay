@@ -14,6 +14,7 @@ class App : Application() {
         Car.night = Prefs.on(Prefs.NIGHT)   // 车机那头还没答复之前，先当作和上次一样
         Car.start(this)
         Chip.start(this)
+        Meter.start(this)
         Cast.start(this)
         Hotspot.start(this)
         Bluetooth.start(this)

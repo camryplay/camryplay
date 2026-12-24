@@ -52,6 +52,8 @@ class Undo(private val store: SharedPreferences, private val boot: String) {
         const val PROFILES = "profiles"
         /** 投屏时断开了这台手机的蓝牙电话，还没连回去。记的是手机号；由 [Bluetooth] 自己连，不走 root 命令。 */
         const val PARTED = "parted"
+        /** 投屏时改了仪表服务的内存，还没改回去。由 [Meter] 自己还原：[pending] 别处也在用，投屏中途会误伤。 */
+        const val METER = "meter"
         private const val BOOT = "_boot"
         private var shared: Undo? = null
 
