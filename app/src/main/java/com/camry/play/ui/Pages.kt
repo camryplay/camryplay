@@ -165,12 +165,14 @@ fun naviPage(a: MainActivity): Page = Page(a.col().apply {
 private val BANDS = arrayOf("40 以下", "40 – 80", "80 – 120", "120 以上")
 
 fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
-    setting("仪表曲目", "歌名和歌手显示到仪表", a.toggle(Prefs.METER_TRACK), true)
-    setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL))
-    setting("语音键", "方向盘语音键唤起的助手", a.choice(Prefs.VOICE_KEY, arrayOf("Siri", "车机语音")))
-    setting("播报降音", "导航播报时压低音乐音量", a.toggle(Prefs.DUCK))
-    setting("禁用腾讯语音", "省处理器，车机语音不能用；卸载本应用前先关掉", a.toggle(Prefs.NO_SPEECH))
-    setting("禁用爱趣听", "省处理器，车机自带音乐不能用；卸载本应用前先关掉", a.toggle(Prefs.NO_FLOW))
+    val h = 72   // 七行，显示着顶栏时也要放得下
+    setting("仪表曲目", "歌名和歌手显示到仪表", a.toggle(Prefs.METER_TRACK), true, h)
+    setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL), h = h)
+    setting("双击上一首暂停", "再双击继续播放；单击上一首会慢 0.4 秒", a.toggle(Prefs.DOUBLE_PAUSE), h = h)
+    setting("语音键", "方向盘语音键唤起的助手", a.choice(Prefs.VOICE_KEY, arrayOf("Siri", "车机语音")), h = h)
+    setting("播报降音", "导航播报时压低音乐音量", a.toggle(Prefs.DUCK), h = h)
+    setting("禁用腾讯语音", "省处理器，车机语音不能用；卸载本应用前先关掉", a.toggle(Prefs.NO_SPEECH), h = h)
+    setting("禁用爱趣听", "省处理器，车机自带音乐不能用；卸载本应用前先关掉", a.toggle(Prefs.NO_FLOW), h = h)
 })
 
 fun basePage(a: MainActivity): Page = Page(a.col().apply {

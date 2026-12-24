@@ -181,6 +181,70 @@ class ScreensTest {
         service.set(null, null)
     }
 
+    /** 双击上一首暂停：开着时上一首等 0.4 秒再发，下一首不等；关着和原来一样，按一下发一下。 */
+    @Test
+    fun pressingPreviousTwicePauses() {
+        Prefs.init(org.robolectric.RuntimeEnvironment.getApplication())
+        val main = shadowOf(Looper.getMainLooper())
+        main.idle()
+        val c = LogRing.Cursor(16)
+        fun sent(): List<String> {
+            Logs.core.read(c)
+            return (0 until c.count).map { c.text[it]!! }.filter { it.startsWith("方向盘按了") }.map { it.substring(5, it.indexOf('，')) }
+        }
+        fun wait(ms: Long) = main.idleFor(Duration.ofMillis(ms))
+        Logs.clear()
+
+        Cast.mediaKey(0); Cast.mediaKey(0)
+        assertEquals("关着", listOf("上一首", "上一首"), sent())
+
+        Prefs[Prefs.DOUBLE_PAUSE] = 1
+        Cast.mediaKey(0); wait(300); Cast.mediaKey(0)
+        assertEquals("双击", listOf("播放暂停"), sent())
+        wait(1000)
+        assertEquals("双击之后不再补发", emptyList<String>(), sent())
+
+        Cast.mediaKey(0); wait(399)
+        assertEquals(emptyList<String>(), sent())
+        wait(1)
+        assertEquals("单击", listOf("上一首"), sent())
+
+        Cast.mediaKey(0); wait(450); Cast.mediaKey(0); wait(450)
+        assertEquals("隔得久是两次单击", listOf("上一首", "上一首"), sent())
+
+        Cast.mediaKey(1)
+        assertEquals("下一首不等", listOf("下一首"), sent())
+        Cast.mediaKey(0); wait(100); Cast.mediaKey(1); wait(1000)
+        assertEquals("先后不乱", listOf("上一首", "下一首"), sent())
+
+        // 三下：前两下是双击，第三下重新算
+        Cast.mediaKey(0); wait(200); Cast.mediaKey(0); wait(200); Cast.mediaKey(0); wait(1000)
+        assertEquals(listOf("播放暂停", "上一首"), sent())
+
+        Prefs[Prefs.WHEEL] = 0
+        Cast.mediaKey(0)
+        assertEquals("方向盘切歌关着：不等", listOf("上一首"), sent())
+        Prefs[Prefs.WHEEL] = 1
+        Prefs[Prefs.DOUBLE_PAUSE] = 0
+    }
+
+    /** 媒体页行最多：显示着顶栏（车机上 71 像素）时最后一行也要整行看得见。 */
+    @Test
+    fun mediaPageFitsUnderTheTopBar() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        MainActivity::class.java.getDeclaredField("topBar").apply { isAccessible = true }.setInt(a, 71)
+        Prefs[Prefs.TOP_BAR] = 1
+        a.show(4)
+        shadowOf(Looper.getMainLooper()).idle()
+        val page = MainActivity::class.java.getDeclaredField("content").apply { isAccessible = true }.get(a) as ViewGroup
+        val rows = page.getChildAt(0) as ViewGroup
+        val last = rows.getChildAt(rows.childCount - 1)
+        assertEquals(720 - 71 - 26 - 28 - 80, page.height)
+        assertEquals("最后一行没被压扁", a.resources.displayMetrics.density * 72, last.height.toFloat(), 0.5f)
+        assertTrue("最后一行到 ${last.bottom}，只有 ${page.height}", last.bottom <= page.height)
+        Prefs[Prefs.TOP_BAR] = 0
+    }
+
     @Test
     fun drawEveryScreen() {
         for (night in 0..1) {

@@ -14,6 +14,7 @@ object Prefs {
     val FPS = Pref("fps", 1)                   // 0 = 30 帧 1 = 60 帧
     val HUD = Pref("hud", 1)                   // HUD 转向提示
     val WHEEL = Pref("wheel", 1)               // 方向盘切歌
+    val DOUBLE_PAUSE = Pref("double_pause", 0) // 双击上一首暂停
     val AUTO_CONNECT = Pref("auto_connect", 1)
     val AUTO_START = Pref("auto_start", 1)
     val METER_TRACK = Pref("meter_track", 1)   // 仪表曲目

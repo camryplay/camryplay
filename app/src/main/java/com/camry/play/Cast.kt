@@ -32,6 +32,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 出画面以后等多久再做 [darken]。实测 1.6 秒时高德的小窗已经画好。 */
     private const val DARKEN_MS = 2000L
 
+    /** 两下上一首隔多久以内算双击。实车日志里有意快按，多数隔 0.2–0.3 秒。 */
+    private const val DOUBLE_MS = 400L
+
     /** 界面大小四档（小、中、大、超大）报给手机的屏幕物理宽度，毫米。报得越小，手机把界面画得越大。 */
     private val WIDTH_MM = intArrayOf(350, 300, 250, 200)
 
@@ -188,8 +191,39 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         air?.nightMode(on)
     }
 
-    /** 方向盘按键：0 上一首、1 下一首、2 播放暂停。 */
+    /** 按了一下上一首，在等是不是双击。只在主线程用。 */
+    private var waiting = false
+    private val previous = Runnable {
+        waiting = false
+        send(0)
+    }
+
+    /**
+     * 方向盘按键：0 上一首、1 下一首、2 播放暂停。只在主线程调。
+     * 开着「双击上一首暂停」时，上一首要等 [DOUBLE_MS] 才发：先发的话第一下就已经换了歌。
+     */
     fun mediaKey(key: Int) {
+        val second = waiting
+        if (second) {
+            main.removeCallbacks(previous)
+            waiting = false
+        }
+        if (key == 0 && Prefs.on(Prefs.WHEEL) && Prefs.on(Prefs.DOUBLE_PAUSE)) {
+            if (second) {
+                Logs.core("方向盘双击上一首，当作播放暂停")
+                send(2)
+            } else {
+                waiting = true
+                main.postDelayed(previous, DOUBLE_MS)
+            }
+            return
+        }
+        // 等着的时候按了别的键：那一下上一首先发出去
+        if (second) send(0)
+        send(key)
+    }
+
+    private fun send(key: Int) {
         val sent = Prefs.on(Prefs.WHEEL) &&
             air?.mediaKey(if (key == 0) Info.KEY_PREVIOUS else if (key == 1) Info.KEY_NEXT else Info.KEY_PLAY_PAUSE) == true
         val name = if (key == 0) "上一首" else if (key == 1) "下一首" else "播放暂停"
