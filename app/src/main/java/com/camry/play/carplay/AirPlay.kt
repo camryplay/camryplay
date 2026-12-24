@@ -162,6 +162,14 @@ class AirPlay(
         return true
     }
 
+    /** 电话键按一下（[Info.PHONE_HOOK] 接听、[Info.PHONE_DROP] 挂断），再松开。没在投屏返回 false。 */
+    fun phoneKey(key: Int): Boolean {
+        val s = session ?: return false
+        s.hid(Info.PHONE, byteArrayOf(key.toByte()))
+        s.hid(Info.PHONE, byteArrayOf(Info.KEY_NONE.toByte()))
+        return true
+    }
+
     /** Siri 键按下（[down]）或松开。没在投屏返回 false。 */
     fun siri(down: Boolean): Boolean {
         val s = session ?: return false

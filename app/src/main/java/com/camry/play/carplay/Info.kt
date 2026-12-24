@@ -1,6 +1,6 @@
 package com.camry.play.carplay
 
-/** 车机报给手机的设备信息（/info），以及触摸、媒体键这两个输入设备的定义。 */
+/** 车机报给手机的设备信息（/info），以及触摸、媒体键、电话键这三个输入设备的定义。 */
 object Info {
     const val SOURCE_VERSION = "950.7.1"
 
@@ -11,12 +11,17 @@ object Info {
     const val DISPLAY_UUID = "c0a1e7f2-5b1d-4c3e-9a70-000000000001"
     const val TOUCH = "2a2a2a2a"
     const val MEDIA = "2a2a2a2c"
+    const val PHONE = "2a2a2a2d"
 
     // 媒体键上报的是这张表里的序号
     const val KEY_NONE = 0
     const val KEY_PLAY_PAUSE = 3
     const val KEY_NEXT = 4
     const val KEY_PREVIOUS = 5
+
+    // 电话键同样
+    const val PHONE_HOOK = 1
+    const val PHONE_DROP = 3
 
     class Config(
         /** 手机上显示的车机名字、型号、厂商。 */
@@ -153,7 +158,8 @@ object Info {
             ),
             "extendedFeatures" to listOf("vocoderInfo", "enhancedRequestCarUI"),
             "displays" to listOf(display),
-            "hidDevices" to listOf(hid(TOUCH, "Touchscreen", touchDescriptor(c.width, c.height)), hid(MEDIA, "Media Keys", MEDIA_DESCRIPTOR)),
+            "hidDevices" to listOf(hid(TOUCH, "Touchscreen", touchDescriptor(c.width, c.height)), hid(MEDIA, "Media Keys", MEDIA_DESCRIPTOR),
+                hid(PHONE, "Phone Keys", PHONE_DESCRIPTOR)),
         )
         if (c.icon != null) {
             info["oemIconVisible"] = true
@@ -187,6 +193,14 @@ object Info {
         0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x06, 0x05, 0x0C,
         0x0A, 0x00, 0x00, 0x0A, 0xB0, 0x00, 0x0A, 0xB1, 0x00, 0x0A, 0xCD, 0x00, 0x0A, 0xB5, 0x00, 0x0A, 0xB6, 0x00, 0x0A, 0x9E, 0x02,
         0x75, 0x08, 0x95, 0x01, 0x81, 0x00, 0xC0,
+    )
+
+    /** 电话键：1 字节，值是序号：1 摘机、2 闪断、3 挂断、4 静音、5–16 拨号盘、17 退格。和 DiPlay 的一样，我们只用 1 和 3。 */
+    val PHONE_DESCRIPTOR: ByteArray = bytes(
+        0x05, 0x0B, 0x09, 0x07, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x11, 0x05, 0x0B,
+        0x09, 0x00, 0x09, 0x20, 0x09, 0x21, 0x09, 0x26, 0x09, 0x2F,
+        0x09, 0xB0, 0x09, 0xB1, 0x09, 0xB2, 0x09, 0xB3, 0x09, 0xB4, 0x09, 0xB5, 0x09, 0xB6, 0x09, 0xB7, 0x09, 0xB8, 0x09, 0xB9, 0x09, 0xBA, 0x09, 0xBB,
+        0x05, 0x07, 0x09, 0x2A, 0x75, 0x08, 0x95, 0x01, 0x81, 0x00, 0xC0,
     )
 }
 

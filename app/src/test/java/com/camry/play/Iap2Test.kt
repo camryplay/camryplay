@@ -285,6 +285,8 @@ class Iap2Test {
         override fun onStage(stage: Int) { stages.add(stage) }
         override fun onTrack(s: Iap2Session) { tracks++ }
         override fun onRoute(s: Iap2Session) { routes++ }
+        val calls = ArrayList<Int>()
+        override fun onCall(s: Iap2Session) { calls.add(s.call) }
         override fun onClosed(reason: String) { closed = reason }
         override fun log(msg: String) { logs.add(msg) }
         override val protocol = 3
@@ -412,6 +414,7 @@ class Iap2Test {
             listOf(
                 "40 40 00 26 50 00 00 14 00 00 00 04 00 01 00 04 00 04 00 04 00 06 00 04 00 0C 00 0C 00 01 00 04 00 00 00 04 00 01",
                 "40 40 00 14 52 00 00 06 00 00 00 2A 00 04 00 01 00 04 00 02",
+                "40 40 00 1E 41 54 00 04 00 00 00 04 00 01 00 04 00 02 00 04 00 03 00 04 00 04 00 04 00 0B",
             ),
             p.say(0xAA05).map { it.hex() },
         )
@@ -549,6 +552,29 @@ class Iap2Test {
         p.s.onBytes(p2, 0, p2.size, 901)
         assertEquals(5, p.tracks)
         assertEquals(2L, p.s.elapsedMs)
+    }
+
+    @Test
+    fun callStateFollowsEveryCall() {
+        val p = Phone(test = this)
+        p.sync()
+        fun call(id: String, status: Int) = p.say(0x4155, "00 05 00 02 0$status  00 06 00 04 $id 00")
+        // A 响铃、接通中、通话中；状态没变不重复通知
+        call("41", 2); call("41", 2); call("41", 3); call("41", 4)
+        assertEquals(listOf(Iap2Session.RINGING, Iap2Session.IN_CALL), p.calls)
+        // 通话中又来一个 B：算在响；B 挂了回到通话中；A 正在断开就算没有了，之后的已断开不再通知
+        p.calls.clear()
+        call("42", 2); call("42", 0); call("41", 6); call("41", 0)
+        assertEquals(listOf(Iap2Session.RINGING, Iap2Session.IN_CALL, Iap2Session.NO_CALL), p.calls)
+        // 不带状态的不动；没见过的电话说断开也不动
+        p.say(0x4155, "00 06 00 04 43 00"); call("43", 0)
+        assertEquals(3, p.calls.size)
+        // 往外拨
+        call("44", 1)
+        assertEquals(Iap2Session.IN_CALL, p.s.call)
+        // 说断开却不说是哪个：全清掉
+        p.say(0x4155, "00 05 00 02 00")
+        assertEquals(Iap2Session.NO_CALL, p.s.call)
     }
 
     @Test

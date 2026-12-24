@@ -377,7 +377,7 @@ class AirPlayTest {
             val modes = info["modes"] as Map<*, *>
             assertEquals(-1L, ((modes["appStates"] as List<*>)[1] as Map<*, *>)["speechMode"])
             val hids = info["hidDevices"] as List<*>
-            assertEquals(listOf("2a2a2a2a", "2a2a2a2c"), hids.map { (it as Map<*, *>)["uuid"] })
+            assertEquals(listOf("2a2a2a2a", "2a2a2a2c", "2a2a2a2d"), hids.map { (it as Map<*, *>)["uuid"] })
             // 触摸屏的定义：逐字节核对
             assertEquals(
                 hex(
@@ -393,6 +393,10 @@ class AirPlayTest {
             assertEquals(
                 hex("05 0C 09 01 A1 01 15 00 25 06 05 0C 0A 00 00 0A B0 00 0A B1 00 0A CD 00 0A B5 00 0A B6 00 0A 9E 02 75 08 95 01 81 00 C0").hex(),
                 ((hids[1] as Map<*, *>)["hidDescriptor"] as ByteArray).hex(),
+            )
+            assertEquals(
+                hex("05 0B 09 07 A1 01 15 00 25 11 05 0B 09 00 09 20 09 21 09 26 09 2F 09 B0 09 B1 09 B2 09 B3 09 B4 09 B5 09 B6 09 B7 09 B8 09 B9 09 BA 09 BB 05 07 09 2A 75 08 95 01 81 00 C0").hex(),
+                ((hids[2] as Map<*, *>)["hidDescriptor"] as ByteArray).hex(),
             )
 
             // ---- 建会话：事件通道、对时、保活
@@ -445,6 +449,10 @@ class AirPlayTest {
             assertEquals("04", (command().second["hidReport"] as ByteArray).hex())
             val up = command().second
             assertEquals("2a2a2a2c", up["uuid"]); assertEquals("00", (up["hidReport"] as ByteArray).hex())
+
+            // 电话键：接听、挂断，都是按下再松开
+            assertTrue(air.phoneKey(Info.PHONE_HOOK)); assertTrue(air.phoneKey(Info.PHONE_DROP))
+            for (n in listOf("01", "00", "03", "00")) command().second.let { assertEquals("2a2a2a2d", it["uuid"]); assertEquals(n, (it["hidReport"] as ByteArray).hex()) }
 
             // Siri 键：按下 2，松开 3
             assertTrue(air.siri(true)); assertTrue(air.siri(false))

@@ -22,7 +22,7 @@ import jp.pioneer.ceam.widget.MiscManager.MiscManagerListener;
 import jp.pioneer.ceam.widget.SettingServer.SettingServerController;
 
 /**
- * 对车机系统自带类库的调用，全在这一个文件里：仪表和 HUD、昼夜、车速脉冲、方向盘语音键、音源和麦克风。
+ * 对车机系统自带类库的调用，全在这一个文件里：仪表和 HUD、昼夜、车速脉冲、方向盘语音键和电话键、音源和麦克风。
  *
  * 这些类在车机的启动类路径里，安装包里没有。类不在、它要的本地库加载不了，第一次用到时会抛错，
  * 所以每个 open 都可能抛 Throwable，由 [Car] 接住并记下原因。只在 [Car] 的线程上用。
@@ -41,11 +41,20 @@ final class Pioneer {
         /** 仪表服务要各家把导航信息重发一遍。 */
         void meterAsks();
 
+        /** 仪表来要曲目（[source] 是 false）或者音源（true）。 */
+        void meterAsksTrack(boolean source);
+
         /** 车机的音源换了。 */
         void source();
 
         /** 方向盘语音键按下、松开。返回 true 是我们接了，原厂不再处理。系统等着这个结果，不能慢。 */
         boolean voice(boolean down);
+
+        /** 方向盘电话键按下、松开。返回值和 [voice] 一样。 */
+        boolean phone(boolean down);
+
+        /** 按下了一个我们不接的键，照旧归原厂。 */
+        void otherKey(int code);
     }
 
     /** 爱趣听的音源编号：投屏的音乐从这里出声。 */
@@ -89,14 +98,26 @@ final class Pioneer {
     }
 
     /**
-     * 开始收仪表服务的「重发导航信息」。原厂的 ThirdPartyService 收到它会把车机自带导航的状态写给仪表，
-     * 自带导航没在用时写的是「不在导航」，会盖掉我们的箭头。回调在调用这个方法的线程上。
+     * 开始收仪表服务来要东西的通知。回调在调用这个方法的线程上。
+     * - 导航：原厂的 ThirdPartyService 收到它会把车机自带导航的状态写给仪表，自带导航没在用时写的是「不在导航」，会盖掉我们的箭头。
+     * - 曲目：原厂的 av 会应答，爱趣听没准备好时写的是空歌名，会盖掉我们的曲目。
+     * - 音源：原厂的 av 会回音源编号（setSourceType），那个不归我们管，我们只借这个时机把带「CarPlay」的曲目再发一遍。
      */
     void openMeterAsks(final Events events) {
         meterListener = new MeterServiceListener() {
             @Override
             public void OnNotifySetNaviInfo() {
                 events.meterAsks();
+            }
+
+            @Override
+            public void OnNotifySetAudioData() {
+                events.meterAsksTrack(false);
+            }
+
+            @Override
+            public void OnNotifySetAudioSource() {
+                events.meterAsksTrack(true);
             }
         };
         meterRef = new WeakReference<>(meterListener);
@@ -203,28 +224,45 @@ final class Pioneer {
         gps.registerListener(speedRef);
     }
 
-    // ---------------------------------------------------------------- 方向盘语音键
+    // ---------------------------------------------------------------- 方向盘语音键、电话键
 
     private static final int KEY_VOICE = 570;     // 先锋加的 KEYCODE_EXTEND_WIRED_VR
+    private static final int KEY_PHONE = 561;     // KEYCODE_EXTEND_WIRED_PHONE
     /** 车机按这个数从小到大问每一家要不要这个键。系统界面登记在 0、10、11，语音键它在 11 才处理，我们排在它前面。 */
     private static final int BEFORE_SYSTEM = 5;
 
-    /** 开始收语音键。只是登记在系统的内存里，我们的进程一没，系统自己就去掉。 */
-    void openVoice(Context context, final Events events) {
+    /** 开始收语音键和电话键。只是登记在系统的内存里，我们的进程一没，系统自己就去掉。 */
+    void openKeys(Context context, final Events events) {
         keyListener = new KeyManagerListener() {
-            private boolean ours;                 // 按下是我们接的，松开和重复也归我们
+            // 按下是我们接的，松开和重复也归我们
+            private boolean voice;
+            private boolean phone;
 
             @Override
             public boolean onKeyEvent(KeyEvent e) {
-                if (e.getKeyCode() != KEY_VOICE) return false;
-                if (e.getAction() == KeyEvent.ACTION_DOWN) {
-                    if (e.getRepeatCount() == 0) ours = events.voice(true);
+                int code = e.getKeyCode();
+                boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+                boolean first = down && e.getRepeatCount() == 0;
+                if (code == KEY_VOICE) {
+                    if (first) voice = events.voice(true);
+                    boolean ours = voice;
+                    if (!down && ours) {
+                        voice = false;
+                        events.voice(false);
+                    }
                     return ours;
                 }
-                if (!ours) return false;
-                ours = false;
-                events.voice(false);
-                return true;
+                if (code == KEY_PHONE) {
+                    if (first) phone = events.phone(true);
+                    boolean ours = phone;
+                    if (!down && ours) {
+                        phone = false;
+                        events.phone(false);
+                    }
+                    return ours;
+                }
+                if (first) events.otherKey(code);
+                return false;
             }
         };
         keyRef = new WeakReference<>(keyListener);

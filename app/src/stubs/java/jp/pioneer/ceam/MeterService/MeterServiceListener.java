@@ -4,4 +4,6 @@ package jp.pioneer.ceam.MeterService;
 public class MeterServiceListener {
     public MeterServiceListener() { throw new RuntimeException("stub"); }
     public void OnNotifySetNaviInfo() { }
+    public void OnNotifySetAudioData() { }
+    public void OnNotifySetAudioSource() { }
 }

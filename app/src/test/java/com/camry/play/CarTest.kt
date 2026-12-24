@@ -4,6 +4,8 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Looper
 import android.os.Parcel
+import android.view.KeyEvent
+import jp.pioneer.ceam.KeyManager.KeyManagerController
 import jp.pioneer.ceam.MeterService.MeterServiceController
 import jp.pioneer.ceam.handler.GpsChipsController
 import jp.pioneer.ceam.widget.MiscManager.MiscController
@@ -169,6 +171,53 @@ class CarTest {
         // 曲目：只写爱趣听那一条的文字，不切车机的音源
         assertNull(result { Car.sendTrack("海边的周末", "木吉他合集", "夏日公路", it) })
         assertEquals(listOf("track CarPlay|海边的周末|木吉他合集|夏日公路"), seen())
+
+        // 仪表来要曲目、要音源：没写过曲目就不碰；写过的等原厂应答完再发一遍，两个挨着来只发一次
+        val asks = MeterServiceController.listener!!.get()!!
+        asks.OnNotifySetAudioData()
+        tick(600)
+        Thread.sleep(50)
+        assertEquals(emptyList<String>(), seen())
+        fun cast(name: String, v: Any) = Cast::class.java.getDeclaredField(name).run { isAccessible = true; set(Cast, v) }
+        cast("sentTitle", "海边的周末")
+        cast("sentArtist", "木吉他合集")
+        asks.OnNotifySetAudioData()
+        asks.OnNotifySetAudioSource()
+        tick(400)
+        Thread.sleep(50)
+        assertEquals("要排在原厂后面", emptyList<String>(), seen())
+        tick(200)
+        val again = ArrayList<String>()
+        settle("曲目补发") { again.addAll(seen()); again.isNotEmpty() }
+        Thread.sleep(50)
+        again.addAll(seen())
+        assertEquals(listOf("track CarPlay|海边的周末|木吉他合集|"), again)
+        cast("sentTitle", "")
+        cast("sentArtist", "")
+
+        // ---- 方向盘电话键：没在投屏，按下和松开都还给车机
+        settle("按键监听") { KeyManagerController.listener != null }
+        val keys = KeyManagerController.listener!!.get()!!
+        for (call in 0..2) {
+            cast("call", call)
+            assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, 561)))
+            assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_UP, 561)))
+        }
+        // 投屏中没有电话：按下、长按的重复、松开都吞掉，不让原厂打开电话页；投屏结束又还给车机
+        cast("call", 0)
+        Cast::class.java.getDeclaredField("iap").run { isAccessible = true; set(Cast, android.os.Handler(Looper.getMainLooper())) }
+        assertTrue(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, 561)))
+        assertTrue(keys.onKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, 561, 1)))
+        assertTrue(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_UP, 561)))
+        Cast::class.java.getDeclaredField("iap").run { isAccessible = true; set(Cast, null) }
+        assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, 561)))
+        assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_UP, 561)))
+        cast("call", 1)
+        // 有电话时按了别的键：记下编号，键还是归车机
+        val before = Logs.core.seq
+        assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, 304)))
+        assertEquals(before + 1, Logs.core.seq)
+        cast("call", 0)
 
         // ---- 昼夜：跟车灯。回调带的值不用（故意给反的），以重新读到的为准
         assertEquals("+跟车灯", Car.nightState)

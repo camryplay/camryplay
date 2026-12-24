@@ -94,6 +94,9 @@ object Car : HudFeed.Out {
         }
     }
 
+    /** 仪表来要曲目或音源时，也等原厂应答完了再发。两个通知挨着来只发一次。 */
+    private val resendTrack = Runnable { Cast.trackAgain() }
+
     private val fromCar = object : Pioneer.Events, Pal.Events {
         override fun night(night: Boolean) {
             main.post { Car.night = night }
@@ -114,9 +117,19 @@ object Car : HudFeed.Out {
             h.postDelayed(resend, RESEND_MS)
         }
 
+        override fun meterAsksTrack(source: Boolean) {
+            Logs.v { if (source) "仪表来要音源" else "仪表来要曲目" }
+            main.removeCallbacks(resendTrack)
+            main.postDelayed(resendTrack, RESEND_MS)
+        }
+
         override fun source() = Route.refresh(pioneer)
 
         override fun voice(down: Boolean) = Cast.siriKey(down)
+
+        override fun phone(down: Boolean) = Cast.phoneKey(down)
+
+        override fun otherKey(code: Int) = Cast.otherKey(code)
 
         // 适配层握完手了：它不给车速的话，改收车速脉冲
         override fun attached() {
@@ -181,7 +194,7 @@ object Car : HudFeed.Out {
         }
 
         if (voiceState[0] != '+') voiceState = attempt("voice", "按键类库") {
-            p.openVoice(app, fromCar)
+            p.openKeys(app, fromCar)
             "+已接上"
         }
 

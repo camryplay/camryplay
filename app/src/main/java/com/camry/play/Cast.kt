@@ -237,6 +237,34 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         return true
     }
 
+    /** 手机上的电话：[Iap2Session.NO_CALL] 等三种。iAP2 的线程写，收按键的线程读。 */
+    @Volatile
+    private var call = Iap2Session.NO_CALL
+
+    /**
+     * 方向盘电话键按下、松开：响铃时接听，拨出或通话中挂断。
+     * 投屏时没有电话就吞掉，什么也不做：给原厂的话它会打开蓝牙电话页，盖住投屏。
+     * 没在投屏，或者这个电话在车机自己的蓝牙电话上，返回 false，这个键就还归车机。
+     */
+    fun phoneKey(down: Boolean): Boolean {
+        if (!down) return true                    // 按下时已经发完了
+        if (iap == null || Route.stockCall) return false
+        val c = call
+        if (c == Iap2Session.NO_CALL) {
+            Logs.core("方向盘电话键按下，没有电话，不管它")
+            return true
+        }
+        val answer = c == Iap2Session.RINGING
+        if (air?.phoneKey(if (answer) Info.PHONE_HOOK else Info.PHONE_DROP) != true) return false
+        Logs.core(if (answer) "方向盘电话键按下，已发给手机接听" else "方向盘电话键按下，已发给手机挂断")
+        return true
+    }
+
+    /** 有电话时按了别的键：记下编号。电话键在别的车上要是不是 561，日志里看得出来。 */
+    fun otherKey(code: Int) {
+        if (call != Iap2Session.NO_CALL) Logs.core("有电话时按了别的键：$code")
+    }
+
     fun disconnect() {
         air?.disconnect("手动断开连接")
     }
@@ -318,6 +346,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             tunnel?.close()
             tunnel = null
             h.removeCallbacks(settled)
+            call = Iap2Session.NO_CALL
             hud.stop("投屏断了")
         }
         t?.quitSafely()
@@ -394,6 +423,18 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         }
     }
 
+    /** 仪表来要曲目：把写过的再发一遍。没写过就不碰。只在主线程调。 */
+    fun trackAgain() {
+        if (sentTitle.isEmpty() || !Prefs.on(Prefs.METER_TRACK)) return
+        Logs.v { "仪表曲目补发：$sentTitle" }
+        Car.sendTrack(sentTitle, sentArtist, Car.album, null)
+    }
+
+    override fun onCall(s: Iap2Session) {
+        call = s.call
+        Logs.core(if (s.call == Iap2Session.RINGING) "手机来电" else if (s.call == Iap2Session.IN_CALL) "手机通话中" else "手机没有电话了")
+    }
+
     override fun onRoute(s: Iap2Session) {
         Logs.v { "导航：${if (s.routeActive) "状态 ${s.routeState}，第 ${s.step} 个，动作 ${s.maneuver}，${s.distance} 米，${s.road}" else "结束（状态 ${s.routeState}${if (s.routeNamed) "" else "，没有导航软件"}）"}" }
         guide(s)
@@ -410,7 +451,10 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         if (wait > 0) h.postDelayed(settled, wait)
     }
 
-    override fun onClosed(reason: String) = Logs.warn("隧道里的 iAP2 断了：$reason")
+    override fun onClosed(reason: String) {
+        call = Iap2Session.NO_CALL
+        Logs.warn("隧道里的 iAP2 断了：$reason")
+    }
 
     // ---------------------------------------------------------------- 解码
 

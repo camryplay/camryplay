@@ -36,7 +36,10 @@ object Route {
     private var callOn = false
     private var micOn = false
     private var switching = false       // 切音源的命令发了，还没换好
-    private var source = -1
+    @Volatile private var source = -1
+
+    /** 车机的音源在它自己的蓝牙电话上（206 是来电，208 是通话）：这个电话归原厂管。哪个线程都能读。 */
+    val stockCall: Boolean get() = source.let { it == 206 || it == 208 }
 
     private val onMusic = AudioManager.OnAudioFocusChangeListener { lost("音乐", it) { musicOn = false } }
     private val onGuide = AudioManager.OnAudioFocusChangeListener { lost("播报", it) { guideOn = false } }

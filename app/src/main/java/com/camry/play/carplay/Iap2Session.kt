@@ -48,6 +48,9 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         fun onTrack(s: Iap2Session)
         fun onRoute(s: Iap2Session)
 
+        /** 电话的状态（[call]）变了。 */
+        fun onCall(s: Iap2Session) {}
+
         fun onClosed(reason: String)
         fun log(msg: String)
     }
@@ -56,6 +59,11 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         const val LINK = 0
         const val AUTHENTICATED = 1
         const val STARTED = 2
+
+        const val NO_CALL = 0
+        const val RINGING = 1
+        /** 拨出、接通中、通话中、保持。 */
+        const val IN_CALL = 2
 
         /** 导航显示部件的编号：报身份时声明，订阅导航时要对上。 */
         private const val ROUTE_DISPLAY = 42
@@ -97,6 +105,12 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     var elapsedMs = 0L; private set
     /** 0 停止、1 播放、2 暂停。 */
     var playback = 0; private set
+
+    // ---- 电话。手机每个电话各发各的，按它给的编号记着
+    /** [NO_CALL]、[RINGING] 或 [IN_CALL]。几个电话同时有时，有一个在响就算响。 */
+    var call = NO_CALL; private set
+    private val callId = Array(4) { "" }
+    private val callState = IntArray(4)
 
     // ---- 导航
     var routeActive = false; private set
@@ -226,6 +240,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             0x4E0D -> io.log("手机报告无线 CarPlay " + if (r.next() && r.u8() == 1) "可用" else "不可用")
             0x4300 -> sendStart()
             0x5001 -> nowPlaying()
+            0x4155 -> callUpdate()
             0x5201 -> routeUpdate()
             0x5202 -> maneuverUpdate()
         }
@@ -292,6 +307,8 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         send(w.begin(0x5000).group(0).flag(1).flag(4).flag(6).flag(12).end().group(1).flag(0).flag(1).end().finish())
         // 导航
         send(w.begin(0x5200).u16(0, ROUTE_DISPLAY).flag(1).flag(2).finish())
+        // 电话
+        send(w.begin(0x4154).flag(0).flag(1).flag(2).flag(3).flag(4).flag(11).finish())
     }
 
     private fun sendWifi() {
@@ -333,6 +350,34 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             }
         }
         io.onTrack(this)
+    }
+
+    private fun callUpdate() {
+        var status = -1
+        var id = ""
+        while (r.next()) when (r.id) {
+            2 -> status = r.u8()
+            4 -> id = r.str()
+        }
+        if (status < 0) return
+        // 0 已断开、6 正在断开：没有了；2 响铃；其余是拨出、接通中、通话中、保持
+        val state = if (status == 0 || status == 6) NO_CALL else if (status == 2) RINGING else IN_CALL
+        // 说断开却没说是哪个：全清掉，免得一直以为有电话、占着方向盘的电话键
+        if (id.isEmpty() && state == NO_CALL) callState.fill(NO_CALL)
+        var slot = -1
+        for (i in callId.indices) if (callState[i] != NO_CALL && callId[i] == id) slot = i
+        if (slot < 0) {
+            if (state != NO_CALL) slot = callState.indexOf(NO_CALL)
+        }
+        if (slot >= 0) {
+            callId[slot] = id
+            callState[slot] = state
+        }
+        var now = NO_CALL
+        for (s in callState) if (s == RINGING) now = RINGING else if (s == IN_CALL && now == NO_CALL) now = IN_CALL
+        if (now == call) return
+        call = now
+        io.onCall(this)
     }
 
     private fun routeUpdate() {
