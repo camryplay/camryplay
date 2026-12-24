@@ -233,6 +233,7 @@ private fun musicTab(a: MainActivity): View {
         }
     }, MATCH, 68, mt = 24)
     left.add(result, MATCH, WRAP, mt = 14)
+    left.add(a.label("音源名那一栏发「CarPlay」；仪表画不画这一栏要实机看", 20, c.mu, 500), MATCH, WRAP, mt = 14)
 
     val right = a.col()
     right.add(a.label("方向盘按键", 20, c.mu), MATCH, 36)

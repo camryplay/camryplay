@@ -59,6 +59,11 @@ final class Pioneer {
     private final MeterNaviInfo navi = new MeterNaviInfo();
     private final MeterAudioIQTInfo track = new MeterAudioIQTInfo();
 
+    /** 仪表音源名：发「CarPlay」，顶掉仪表上「爱趣听」那个名字。 */
+    private static final String SOURCE_NAME = "CarPlay";
+    /** 真类有没有 setSourceName 连上时探一次。本地只有自己的桩，真类在车机上，名字对不对得上要探了才知道。 */
+    private java.lang.reflect.Method iqtSourceName;
+
     private MiscController misc;
     // 监听器自己拿着：车机那边只存弱引用，我们不拿着它就被回收了
     private MiscManagerListener miscListener;
@@ -76,6 +81,11 @@ final class Pioneer {
     void openMeter() {
         setting = SettingServerController.getInstance();
         meter = MeterServiceController.getInstance();
+        try {
+            iqtSourceName = track.getClass().getMethod("setSourceName", String.class);
+        } catch (NoSuchMethodException e) {
+            iqtSourceName = null;
+        }
     }
 
     /**
@@ -133,10 +143,23 @@ final class Pioneer {
      * 不切车机的音源：仪表显示哪一条跟着车机当前的音源走。
      */
     boolean track(String title, String artist, String album) {
+        if (iqtSourceName != null) {
+            try {
+                iqtSourceName.invoke(track, SOURCE_NAME);
+            } catch (Throwable e) {
+                // 探到了却调不通：以后不再试，别拖着曲目一起死
+                iqtSourceName = null;
+            }
+        }
         track.setTrackName(title);
         track.setArtistName(artist);
         track.setAlbumName(album);
         return meter.setAudioIQTInfo(track);
+    }
+
+    /** 音源名那一栏发不发得出去。调试页「车机状态」里看得到。 */
+    boolean sourceName() {
+        return iqtSourceName != null;
     }
 
     // ---------------------------------------------------------------- 昼夜

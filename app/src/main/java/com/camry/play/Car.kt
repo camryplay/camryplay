@@ -147,7 +147,7 @@ object Car : HudFeed.Out {
         if (!meter) meterState = attempt("meter", "仪表类库") {
             p.openMeter()
             meter = true
-            "+已接上，地图是${if (p.amap()) "高德" else "腾讯"}"
+            "+已接上，地图是${if (p.amap()) "高德" else "腾讯"}，音源名${if (p.sourceName()) "发 CarPlay" else "类库没有这一栏"}"
         }
         // 接不上不影响别的，只是箭头被原厂盖掉时不会补发
         if (meter && !meterAsks) attempt("meterAsks", "仪表回调") {

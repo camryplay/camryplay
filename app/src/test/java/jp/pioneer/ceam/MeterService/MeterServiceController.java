@@ -17,7 +17,7 @@ public class MeterServiceController {
     public void registerMeterServiceListener(java.lang.ref.WeakReference<MeterServiceListener> l) { listener = l; }
 
     public boolean setAudioIQTInfo(MeterAudioIQTInfo i) {
-        synchronized (seen) { seen.add("track " + i.name + "|" + i.artist + "|" + i.album); }
+        synchronized (seen) { seen.add("track " + i.source + "|" + i.name + "|" + i.artist + "|" + i.album); }
         return accept;
     }
 

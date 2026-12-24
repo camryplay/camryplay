@@ -990,28 +990,45 @@ class BluetoothTest {
     }
 
     @Test
-    fun rebuildsTheHotspotOnceThenSaysSo() {
+    fun keepsTheHotspotWhileThePhoneIsElsewhere() {
         daemon!!.phoneUp(4)
         credentialsSent()
-        val began = Session.startedAt
-        settle(12_000)
-        assertEquals("自己再试一次，还不算失败", Session.CONNECTING, Session.state)
-        assertEquals(1, hangups)
-        assertEquals("先等热点重起", false to 1, Hotspot.started to dials)
-        hotspotTurns(started = true, up = true)
-        assertEquals(2, dials)
-        credentialsSent()
-        assertEquals("计时接着走", began, Session.startedAt)
-        settle(12_000)
+        phoneAnswers()
+        settle(2_900)
+        assertEquals("", Session.hint)
+        settle(100)
+        assertEquals("请在手机 Wi-Fi 里选 ${Hotspot.ssid()}", Session.hint)
+        settle(68_000)
+        assertEquals("叫完三次还在等", Session.CONNECTING, Session.state)
+        assertEquals("不断开、不重连", 0 to 1, hangups to dials)
+        assertTrue("热点没动", Hotspot.up)
+        settle(2_000)
         assertEquals(Session.FAILED, Session.state)
         assertEquals("手机没有连上车机热点", Session.error)
-        settle(60_000)
-        assertEquals(2, dials)
+        assertEquals(1 to 1, hangups to dials)
+        assertTrue("报错以后热点也还在", Hotspot.up)
         // 重试：先重起热点，好了再连
         press()
-        assertEquals(2, dials)
+        assertEquals(1, dials)
         hotspotTurns(started = true, up = true)
-        assertEquals(3, dials)
+        assertEquals(2, dials)
+    }
+
+    /** 朋友 2026-12-23 的日志：手机先连了记录仪的 Wi-Fi，用户过了一会儿才手动选车机热点。 */
+    @Test
+    fun aKnownPhoneThatIsPickedByHandGoesOn() {
+        daemon!!.phoneUp(4)
+        credentialsSent()
+        phoneAnswers()
+        settle(40_000)
+        inside = true
+        Bluetooth.entered()
+        settle()
+        assertEquals("进来了就不用提示了", "", Session.hint)
+        Bluetooth.joined()
+        settle(80_000)
+        assertEquals(0 to 1, hangups to dials)
+        assertTrue(Hotspot.up)
     }
 
     /** 这里没有真手机应答，iAP2 链路十几秒就判断开。要等更久的测试把它拿掉，只看等待和重连。 */
@@ -1114,7 +1131,9 @@ class BluetoothTest {
     fun cancellingStopsTheRebuild() {
         daemon!!.phoneUp(4)
         credentialsSent()
-        settle(12_000)
+        phoneAnswers()
+        settle(73_000)
+        press()                                         // 重试会重起热点
         Link.cancel()
         settle()
         hotspotTurns(started = true, up = true)

@@ -125,7 +125,7 @@ class CarTest {
         seen()
 
         // ---- 仪表
-        assertEquals("+已接上，地图是高德", Car.meterState)
+        assertEquals("+已接上，地图是高德，音源名发 CarPlay", Car.meterState)
         // 仪表要求重发导航信息：记一行核心日志
         settle("仪表回调") { MeterServiceController.listener != null }
         val lines = Logs.core.seq
@@ -168,7 +168,7 @@ class CarTest {
         seen()
         // 曲目：只写爱趣听那一条的文字，不切车机的音源
         assertNull(result { Car.sendTrack("海边的周末", "木吉他合集", "夏日公路", it) })
-        assertEquals(listOf("track 海边的周末|木吉他合集|夏日公路"), seen())
+        assertEquals(listOf("track CarPlay|海边的周末|木吉他合集|夏日公路"), seen())
 
         // ---- 昼夜：跟车灯。回调带的值不用（故意给反的），以重新读到的为准
         assertEquals("+跟车灯", Car.nightState)
