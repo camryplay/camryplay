@@ -284,6 +284,7 @@ class MainActivity : Activity() {
     private fun scroll(v: View): View = ScrollView(this).apply {
         isFillViewport = true
         overScrollMode = View.OVER_SCROLL_NEVER
+        isVerticalScrollBarEnabled = false   // 会压在右边的开关和按钮上
         addView(v, FrameLayout.LayoutParams(MATCH, WRAP))
     }
 
