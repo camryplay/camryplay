@@ -137,6 +137,16 @@ final class Pioneer {
         return setting.getMapType() != 0;
     }
 
+    /** 原厂声音设置里的「导航混音」：1 是音乐衰减输出，0 是直混。车机自己记着，原厂的播报也归它管。 */
+    int duck() {
+        return setting.getMixATT();
+    }
+
+    /** 改「导航混音」。返回车机收没收：改好要过约 20 毫秒，马上 [duck] 读到的还是旧的。 */
+    boolean duck(boolean on) {
+        return setting.setMixATT(on ? 1 : 0) == 1;
+    }
+
     /** 显示一个转向。[code] 是 [Turns#code] 给的图标编号。各栏的填法是实车上显示对了的那一组。[dir] 见 [clear]，不知道时填 0。 */
     boolean turn(boolean amap, int code, int distance, String road, float dir) {
         navi.setNaviInfoType(amap ? 1 : 2);

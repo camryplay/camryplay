@@ -80,6 +80,7 @@ class MainActivity : Activity() {
             Prefs.TOP_BAR, Prefs.BOTTOM_BAR -> applyBars()
             Prefs.STAY_CUT -> Bluetooth.recut()
             Prefs.AUTO_START -> Boot.sync(this)
+            Prefs.DUCK -> Car.writeDuck { if (page == MEDIA_PAGE) show(page) }
             Prefs.NO_SPEECH -> Stock.SPEECH.sync(this) { if (page == MEDIA_PAGE) show(page) }
             Prefs.NO_FLOW -> Stock.FLOW.sync(this) { if (page == MEDIA_PAGE) show(page) }
             Prefs.DEBUG -> {
@@ -122,6 +123,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         Video.front = true
+        Car.readDuck { if (page == MEDIA_PAGE) show(page) }   // 用户可能刚在原厂的声音设置里改过
     }
 
     override fun onPause() {

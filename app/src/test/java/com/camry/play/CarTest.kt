@@ -153,6 +153,32 @@ class CarTest {
         assertNull(result { Car.clearTurn(it) })
         assertTrue(seen().none { it.startsWith("sources") })
         MediaController.sources = had
+        // ---- 播报降音：开关就是车机的「导航混音」
+        var redrawn = 0
+        for (on in intArrayOf(0, 1)) {
+            Prefs[Prefs.DUCK] = on
+            Car.writeDuck { redrawn++ }
+            settle("改导航混音") { SettingServerController.mixATT == on }
+        }
+        SettingServerController.mixATT = 0                 // 在原厂的设置里改了
+        Car.readDuck { redrawn++ }
+        settle("开关跟着变") { redrawn == 1 }
+        assertEquals(0, Prefs[Prefs.DUCK])
+        SettingServerController.mixATT = -1                // 读不到：开关不动
+        Car.readDuck { redrawn++ }
+        assertNull(result { Car.clearTurn(it) })
+        assertEquals(0, Prefs[Prefs.DUCK])
+        SettingServerController.mixATT = 0
+        SettingServerController.takes = false              // 车机不收：拨回去
+        Prefs[Prefs.DUCK] = 1
+        Car.writeDuck { redrawn++ }
+        settle("拨回去") { redrawn == 2 }
+        assertEquals(0, Prefs[Prefs.DUCK])
+        SettingServerController.takes = true
+        SettingServerController.mixATT = 1
+        Prefs[Prefs.DUCK] = Prefs.DUCK.def
+        assertNull(result { Car.clearTurn(it) })
+        seen()
         // 仪表要求重发导航信息：记一行核心日志
         settle("仪表回调") { MeterServiceController.listener != null }
         val lines = Logs.core.seq

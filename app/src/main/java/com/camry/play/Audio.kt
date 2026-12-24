@@ -25,18 +25,15 @@ import java.nio.ByteBuffer
  * 混音是系统的事；走车机的哪条通道、音源和焦点在 [Route] 里。
  *
  * 音质上守三条：
- * 1. 不动声音本身：采样原样交给系统，不调音量（播报降音除外）、不做任何处理；AAC 解码器的动态压缩全部关掉。
+ * 1. 不动声音本身：采样原样交给系统，不调音量（播报时压不压音乐由车机管，见 [Car.writeDuck]）、不做任何处理；AAC 解码器的动态压缩全部关掉。
  * 2. 不多一次重采样：音乐向手机要和车机输出一样的采样率（[outputRate]）。
  * 3. 不断声：垫底、欠载后补静音、时钟漂移微调，判断都在 [Playout] 里。
  */
 object Audio {
-    private const val DUCKED = 0.25f
-
     /** 写不进去时最多等这么久（毫秒）。车机的输出口不收声音时不能一直等：等着的线程退不出来，这一路就再也关不掉。 */
     private const val STALL = 200
 
     private val outs = arrayOfNulls<Out>(8)
-    private var ducked = false
     private var manager: AudioManager? = null
     private var played = false          // 这次会话放过音乐：暂停时也留着音乐的焦点，放掉的话车机会关掉这个音源
 
@@ -60,7 +57,6 @@ object Audio {
         if (input) o.mic = Mic(air, id, format, frames).also { it.start() }
         synchronized(this) {
             outs[id] = o
-            if (o.music && ducked) o.volume(DUCKED)
             if (o.music) played = true
             route(o.music || o.talk)
         }
@@ -83,17 +79,9 @@ object Audio {
         Logs.v { "音频关：$id" }
     }
 
-    /** 导航播报开始和结束：把音乐压低、恢复。 */
-    @Synchronized
-    fun duck(on: Boolean) {
-        ducked = on
-        for (o in outs) if (o != null && o.music) o.volume(if (on) DUCKED else 1f)
-    }
-
     /** 会话结束。 */
     @Synchronized
     fun end() {
-        ducked = false
         played = false
         route(false)
     }
@@ -250,13 +238,6 @@ object Audio {
                 throw IllegalStateException(e.message)
             }
             track.play()
-        }
-
-        fun volume(v: Float) {
-            try {
-                track.setVolume(v)
-            } catch (e: IllegalStateException) {
-            }
         }
 
         /** 写一包之前：该补静音就补，该微调速率就调。 */

@@ -324,13 +324,11 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     override fun onCommand(type: String, params: Map<*, *>?) {
         when (type) {
             "requestUI" -> main.post { onLeave?.run() }
-            "duckAudio" -> if (Prefs.on(Prefs.DUCK)) Audio.duck(true)
-            "unduckAudio" -> Audio.duck(false)
             "disableBluetooth" -> {
                 Logs.core("手机要求放开蓝牙，改用投屏隧道")
                 Bluetooth.release()
             }
-            else -> Logs.v { "手机命令 $type" }
+            else -> Logs.v { "手机命令 $type" }     // duckAudio、unduckAudio 也到这里：播报时压不压音乐由车机管
         }
     }
 

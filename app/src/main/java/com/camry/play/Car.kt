@@ -386,6 +386,30 @@ object Car : HudFeed.Out {
         }
     }
 
+    /** 让「播报降音」开关跟车机的「导航混音」一致，变了才叫 [changed]。都在主线程上。 */
+    fun readDuck(changed: () -> Unit) = onCar(null) { p ->
+        val now = p.duck()
+        main.post {
+            if ((now == 0 || now == 1) && Prefs[Prefs.DUCK] != now) {
+                Prefs[Prefs.DUCK] = now
+                changed()
+            }
+        }
+        null
+    }
+
+    /** 开关动了，改车机的「导航混音」。没改成就照实际情况拨回去，叫 [failed]。 */
+    fun writeDuck(failed: () -> Unit) {
+        val on = Prefs.on(Prefs.DUCK)
+        onCar({
+            if (it == null) Logs.core("车机的导航混音：${if (on) "音乐衰减输出" else "直混"}")
+            else {
+                Logs.warn("车机的导航混音没有改成：$it")
+                readDuck(failed)
+            }
+        }) { p -> if (p.duck(on)) null else "车机没有接收" }
+    }
+
     private fun onCar(done: ((String?) -> Unit)?, what: (Pioneer) -> String?) {
         val h = car
         if (h == null) {
