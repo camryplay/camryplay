@@ -15,6 +15,9 @@ object Video {
     const val WIDTH = 1280
     const val HEIGHT = 720
 
+    /** 界面退到后台时，主线程最多等解码器这么久（毫秒）。 */
+    private const val STOP_MS = 300L
+
     interface Host {
         /** 需要手机重发一个关键帧。 */
         fun needKeyFrame()
@@ -69,8 +72,15 @@ object Video {
             old = codec
             codec = null
         }
-        // Surface 要销毁了：解码器必须在这里停干净，不能再往上面画。只在界面进出后台时发生
-        if (old != null) release(old)
+        // Surface 要销毁了：先让解码器停下。只在界面进出后台时发生。
+        // 不能一直等：解码器可能正在等这个 Surface 腾出一格，而我们不返回它就不会销毁，两边会互相等死
+        // （2026-12-24 台架上卡死过）。到时间就返回，Surface 一销毁，解码器那边报错退出，自己就停了
+        if (old != null) {
+            val t = Thread({ release(old) }, "video-stop")
+            t.start()
+            t.join(STOP_MS)
+            if (t.isAlive) host?.log("解码器 $STOP_MS 毫秒没停下来，不等了")
+        }
         if (s != null) Thread({ run(s) }, "video").start()
     }
 
