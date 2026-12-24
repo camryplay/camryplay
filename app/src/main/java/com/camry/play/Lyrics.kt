@@ -12,6 +12,11 @@ package com.camry.play
  * 歌名是「歌名 - 歌手」「作词：」这种歌词开头，或者歌手、专辑、总时长都没变、歌名却变了两次，也算。
  * 这时专辑不知道，留空，正常的那次到了就有了。只在播放时这样猜：网易云暂停着连上时，
  * 给的是歌词、歌手、歌名，歌手本来就在歌手里。
+ *
+ * 刚连上时分不清第一份是正常的还是挪了位的，[sure] 是假，先别拿去显示。能确定的情况：认出了歌词、
+ * 报了正常的、换了歌，或者放了 [WAIT_MS] 都没变过（多半没开车载歌词，第一份就是正常的）。
+ * 网易云连上后歌词不变，后两项会从「歌手、歌名」或「歌手/歌名、专辑」换成「歌名、歌手」，
+ * 正常的歌不会这样，见到就是歌词，后一种还带着真专辑。
  */
 internal class Lyrics {
     /** 现在歌名里放的是歌词。 */
@@ -21,6 +26,17 @@ internal class Lyrics {
     var artist = ""; private set
     var album = ""; private set
 
+    /** 三项的位置确定没错。[join] 之后先是假。 */
+    var sure = true; private set
+    // 有凭据，不是等到时间了才当它对
+    private var proven = true
+    // 连上以后的第一份，和从什么时候开始放的（-1 是没在放）
+    private var firstTitle = ""
+    private var firstArtist = ""
+    private var firstAlbum = ""
+    private var firstDuration = 0L
+    private var since = -1L
+
     private val songs = Array(KEEP) { "" }
     private val artists = Array(KEEP) { "" }
     private val albums = Array(KEEP) { "" }
@@ -28,19 +44,65 @@ internal class Lyrics {
     private var duration = 0L
     private var changes = 0
 
-    /** 手机每次报曲目都调（播放时每秒一次）。返回 [on]。 */
-    fun track(title: String, artist: String, album: String, duration: Long, playing: Boolean = true): Boolean {
+    /** 手机刚连上。 */
+    fun join() {
+        sure = false
+        proven = false
+        firstTitle = ""
+        firstDuration = 0
+        since = -1
+    }
+
+    /** 手机每次报曲目都调（播放时每秒一次）。[now] 是开机以来的毫秒数。返回 [on]。 */
+    fun track(title: String, artist: String, album: String, duration: Long, playing: Boolean = true, now: Long = 0): Boolean {
+        find(title, artist, album, duration, playing)
+        if (!proven) {
+            proven = on || settled(title, duration)
+            if (!playing || title.isEmpty()) since = -1 else if (since < 0) since = now
+            sure = proven || sure || since >= 0 && now - since >= WAIT_MS
+            if (firstTitle.isEmpty()) {
+                firstTitle = title
+                firstArtist = artist
+                firstAlbum = album
+            }
+            if (firstDuration == 0L) firstDuration = duration
+        }
+        return on
+    }
+
+    /** 和连上时的第一份比：报了正常的，或者换了歌。 */
+    private fun settled(title: String, duration: Long): Boolean =
+        title.isNotEmpty() && firstTitle.isNotEmpty() && title != firstTitle &&
+            (title == firstArtist || title == firstAlbum || firstDuration != 0L && duration != firstDuration)
+
+    private fun find(title: String, artist: String, album: String, duration: Long, playing: Boolean): Boolean {
         for (n in 0 until KEEP) {
             val i = (last + KEEP - n) % KEEP
             if (songs[i].isNotEmpty() && artists[i].isNotEmpty() && artist == songs[i] && album == artists[i]) {
                 return found(songs[i], artists[i], albums[i])
             }
         }
-        val same = duration > 0 && duration == this.duration && artist.isNotEmpty() && album.isNotEmpty() &&
-            artist == artists[last] && album == albums[last]
+        val whole = duration > 0 && duration == this.duration && artist.isNotEmpty() && album.isNotEmpty()
+        val same = whole && artist == artists[last] && album == albums[last]
+        if (!proven && whole) {
+            // 两种都见过时要用带专辑的那种，所以看完一遍再决定
+            var swapped = false
+            for (i in 0 until KEEP) if (songs[i] == title) {
+                if (joins(artists[i], album, artist)) {
+                    val real = albums[i]
+                    keep(artist, album, real)
+                    return found(artist, album, real)
+                }
+                if (artists[i] == album && albums[i] == artist && album != artist && playing) swapped = true
+            }
+            if (swapped) {
+                keep(artist, album, "")
+                return found(artist, album, "")
+            }
+        }
         if (!same) changes = 0 else if (title != songs[last]) changes++
         this.duration = duration
-        if (changes >= 2 || playing && artist.isNotEmpty() && album.isNotEmpty() && title != songs[last] && opening(title, artist)) {
+        if (changes >= (if (proven) 2 else 1) || proven && playing && artist.isNotEmpty() && album.isNotEmpty() && title != songs[last] && opening(title, artist)) {
             keep(artist, album, "")
             return found(artist, album, "")
         }
@@ -48,6 +110,10 @@ internal class Lyrics {
         on = false
         return false
     }
+
+    /** [both] 是不是「[a]/[b]」。 */
+    private fun joins(both: String, a: String, b: String): Boolean =
+        both.length == a.length + 1 + b.length && both.startsWith(a) && both[a.length] == '/' && both.endsWith(b)
 
     /** 歌词的头几句：「歌名 - 歌手」，或者「作词：」「曲:」这样的署名。[song] 是手机放在歌手里的那项。 */
     private fun opening(title: String, song: String): Boolean {
@@ -78,6 +144,7 @@ internal class Lyrics {
 
     private companion object {
         const val KEEP = 4
+        const val WAIT_MS = 15_000L
         val CREDITS = arrayOf("词", "曲", "作词", "作曲", "编曲", "制作人")
     }
 }

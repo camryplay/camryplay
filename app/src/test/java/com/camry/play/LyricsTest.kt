@@ -69,6 +69,79 @@ class LyricsTest {
         assertEquals("我是唱作人 第4期", l.album)
     }
 
+    /** 刚连上：分得清之前不给仪表。返回分清了没有。 */
+    private fun joined(title: String, artist: String, album: String, at: Long, playing: Boolean = true, duration: Long = 338_000): Boolean {
+        l.track(title, artist, album, duration, playing, at)
+        return l.sure
+    }
+
+    @Test
+    fun joiningALyricWaitsForOneChange() {
+        l.join()
+        assertFalse(joined("", "", "", 0, false, 0))
+        assertFalse(joined("可惜你早已远去", "后来", "刘若英", 0, false))
+        assertFalse("暂停多久都不算", joined("可惜你早已远去", "后来", "刘若英", 60_000, false))
+        assertFalse(joined("可惜你早已远去", "后来", "刘若英", 61_000))
+        assertTrue(joined("后来终于在眼泪中明白", "后来", "刘若英", 66_000))
+        assertTrue(l.on); assertEquals("后来", l.song); assertEquals("刘若英", l.artist)
+    }
+
+    @Test
+    fun joiningAnOrdinarySongShowsItAfterAWhile() {
+        l.join()
+        for (t in 0..14) assertFalse(joined("后来", "刘若英", "收获", t * 1000L))
+        assertTrue(joined("后来", "刘若英", "收获", 15_000))
+        assertFalse(l.on)
+        // 以后不再等；断开再连又要等
+        assertTrue(joined("我们俩", "郭顶", "微微", 16_000, duration = 193_000)); assertFalse(l.on)
+        l.join()
+        assertFalse(joined("微微", "某人", "某专辑", 17_000))
+    }
+
+    /** 台架实测：网易云放着歌断开再连。 */
+    @Test
+    fun neteaseMovingTheFieldsGivesItAway() {
+        l.join()
+        assertFalse(joined("委屈时候没有你", "By2", "我知道", 0, false))
+        assertFalse(joined("委屈时候没有你", "By2", "我知道", 700))
+        assertTrue(joined("委屈时候没有你", "我知道", "By2", 1400))
+        assertTrue(l.on); assertEquals("我知道", l.song); assertEquals("By2", l.artist)
+    }
+
+    @Test
+    fun neteasePassingThroughAMixedStateGivesTheAlbum() {
+        l.join()
+        assertFalse(joined("其实这份爱没停过", "By2", "我知道", 0, false))
+        assertFalse(joined("其实这份爱没停过", "By2", "我知道", 600))
+        assertFalse("还没换完", joined("其实这份爱没停过", "By2/我知道", "Twins", 601))
+        assertTrue(joined("其实这份爱没停过", "我知道", "By2", 1400))
+        assertTrue(l.on); assertEquals("我知道", l.song); assertEquals("By2", l.artist); assertEquals("Twins", l.album)
+        assertTrue(joined("下一句", "我知道", "By2", 5000)); assertEquals("Twins", l.album)
+        // 暂停着也会这样换
+        val p = Lyrics().also { it.join() }
+        assertFalse(p.track("委屈时候没有你", "By2/我知道", "Twins", 245_000, false, 0))
+        assertTrue(p.track("委屈时候没有你", "我知道", "By2", 245_000, false, 2000))
+        assertTrue(p.sure); assertEquals("Twins", p.album)
+    }
+
+    @Test
+    fun aLyricLongerThanTheWaitIsCorrectedByTheNextOne() {
+        l.join()
+        joined("长长的前奏", "后来", "刘若英", 0)
+        assertTrue(joined("长长的前奏", "后来", "刘若英", 15_000)); assertFalse(l.on)
+        assertTrue(joined("第一句", "后来", "刘若英", 20_000)); assertTrue(l.on)
+    }
+
+    @Test
+    fun theRealFieldsOrANewSongEndTheWait() {
+        l.join()
+        assertFalse(joined("我笑众人看不穿", "桃花庵", "音阙诗听", 0, false))
+        assertTrue(joined("桃花庵", "音阙诗听", "听", 1000)); assertFalse(l.on)
+        l.join()
+        assertFalse(joined("某句", "某歌", "某人", 2000))
+        assertTrue(joined("我们俩", "郭顶", "微微", 3000, duration = 193_000)); assertFalse(l.on)
+    }
+
     @Test
     fun aLateDurationDoesNotMatter() {
         assertFalse(l.track("总结", "方大同", "某专辑", 0))

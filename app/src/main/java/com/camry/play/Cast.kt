@@ -303,6 +303,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             sentTitle = ""
             sentArtist = ""
             sentAlbum = ""
+            lyrics.join()
             // 曲目可能比这一步先到：改好以后再发一遍，仪表才会重画
             Meter.cast(true) { trackAgain() }
         }
@@ -429,11 +430,13 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             Car.title = title
             Car.artist = artist
             Car.album = album
-            val sings = lyrics.track(title, artist, album, duration, playing)
+            val sings = lyrics.track(title, artist, album, duration, playing, SystemClock.uptimeMillis())
             if (sings != singing) {
                 singing = sings
                 Logs.v { if (sings) "歌名里是歌词：${lyrics.song} / ${lyrics.artist} / ${lyrics.album}" else "歌名里不是歌词" }
             }
+            // 刚连上还分不清哪项是歌手：先不发，免得仪表上错位
+            if (!lyrics.sure) return@post
             // 歌名里是歌词：换回真正的歌名、歌手、专辑。开着「仪表歌词」就第一行留着歌词，
             // 没有专辑时第三行放歌名；仪表没开第三行就照手机给的（歌词、歌名），不然看不到歌名
             val words = sings && Prefs.on(Prefs.METER_LYRICS)
