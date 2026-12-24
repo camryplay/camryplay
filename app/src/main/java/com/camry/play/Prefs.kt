@@ -27,7 +27,7 @@ object Prefs {
     val METER_ICON = Pref("meter_icon", 12)    // 仪表媒体页的图标编号，METER_NAME 开着才有用
     val VOICE_KEY = Pref("voice_key", 0)       // 0 Siri 1 车机语音
     val AUTO_OPEN = Pref("auto_open", 1)       // 用户切到爱趣听时打开我们的界面，见 [Boot.flow]
-    val BLOCK_MODE = Pref("block_mode", 1)     // 在前台或投屏时拦下方向盘 MODE 键
+    val BLOCK_MODE = Pref("block_mode", 0)     // 在前台或投屏时拦下方向盘 MODE 键
     val DUCK = Pref("duck", 1)                 // 播报降音
     val NO_SPEECH = Pref("no_speech", 0)       // 禁用腾讯语音。这两项以系统里的实际情况为准，见 [Stock]
     val NO_FLOW = Pref("no_flow", 0)           // 禁用爱趣听

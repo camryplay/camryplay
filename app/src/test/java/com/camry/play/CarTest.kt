@@ -228,7 +228,7 @@ class CarTest {
             assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, 561)))
             assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_UP, 561)))
         }
-        // MODE 键：在前台或投屏时整个拦下，否则和开关关着时都还给车机
+        // MODE 键：开关打开后，在前台或投屏时整个拦下；否则和开关关着时（默认）都还给车机
         fun mode(): List<Boolean> = listOf(
             KeyEvent(KeyEvent.ACTION_DOWN, 567), KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, 567, 1), KeyEvent(KeyEvent.ACTION_UP, 567),
         ).map { keys.onKeyEvent(it) }
@@ -236,6 +236,8 @@ class CarTest {
         val blocked = listOf(true, true, true)
         assertEquals(passed, mode())
         Video.front = true
+        assertEquals("默认不拦", passed, mode())
+        Prefs[Prefs.BLOCK_MODE] = 1
         assertEquals(blocked, mode())
         Prefs[Prefs.BLOCK_MODE] = 0
         assertEquals(passed, mode())
