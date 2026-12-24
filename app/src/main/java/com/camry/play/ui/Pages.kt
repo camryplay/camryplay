@@ -129,7 +129,7 @@ private val LOOKS = arrayOf("自动", "白天", "黑夜")
 internal val SIZES = arrayOf("小", "中", "大", "超大")
 
 fun commonPage(a: MainActivity): Page = Page(a.col().apply {
-    setting("外观", "自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true)
+    setting("外观", "本应用界面，自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true)
     setting("界面大小", "重新连接后生效", a.choice(Prefs.UI_SIZE, SIZES))
     setting("HUD 转向提示", "转向信息显示到 HUD 和仪表", a.toggle(Prefs.HUD))
     setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL))
@@ -137,7 +137,8 @@ fun commonPage(a: MainActivity): Page = Page(a.col().apply {
 })
 
 fun displayPage(a: MainActivity): Page = Page(a.col().apply {
-    setting("外观", "自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true)
+    setting("外观", "本应用界面，自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true)
+    setting("CarPlay 外观", "投屏画面，自动时跟随车灯", a.choice(Prefs.CAR_LOOK, LOOKS))
     setting("界面大小", "图标和文字的大小，重新连接后生效", a.choice(Prefs.UI_SIZE, SIZES))
     setting("帧率", "60 更流畅，30 更省资源", a.choice(Prefs.FPS, arrayOf("30", "60")))
     setting("分辨率", "投屏画面的像素尺寸", a.label("1280 × 720", 24, Theme.c.mu))

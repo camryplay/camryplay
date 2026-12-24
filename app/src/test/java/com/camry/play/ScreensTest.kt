@@ -12,6 +12,7 @@ import android.widget.TextView
 import com.camry.play.carplay.AirPlay
 import com.camry.play.carplay.Identity
 import com.camry.play.carplay.Info
+import com.camry.play.ui.Theme
 import com.camry.play.ui.Timeline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -151,7 +152,7 @@ class ScreensTest {
         val told = AirPlay::class.java.getDeclaredField("night").apply { isAccessible = true }
         service.set(null, null)
         Prefs.init(org.robolectric.RuntimeEnvironment.getApplication())
-        Prefs[Prefs.APPEARANCE] = 2
+        Prefs[Prefs.CAR_LOOK] = 2
         Robolectric.buildActivity(MainActivity::class.java).setup()
         val cfg = Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 200, 30, null, "Toyota")
         val air = AirPlay(cfg, Identity(ByteArray(32), ByteArray(64), "x"), Cast, Chip.mfi, { ByteArray(it) }, Cast)
@@ -159,9 +160,24 @@ class ScreensTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(true, told.get(air))
         // 之后变了照样跟着变
-        Prefs[Prefs.APPEARANCE] = 1
+        Prefs[Prefs.CAR_LOOK] = 1
         assertEquals(false, told.get(air))
+        // 我们自己界面的外观和它各管各的
+        Prefs[Prefs.APPEARANCE] = 2
+        assertEquals(false, told.get(air))
+        assertTrue(Theme.c === Theme.night)
+        Prefs[Prefs.APPEARANCE] = 1
+        Prefs[Prefs.CAR_LOOK] = 2
+        assertEquals(true, told.get(air))
+        assertTrue(Theme.c === Theme.day)
+        // 都是自动：一起跟车灯
         Prefs[Prefs.APPEARANCE] = 0
+        Prefs[Prefs.CAR_LOOK] = 0
+        for (night in booleanArrayOf(true, false)) {
+            Car.night = night
+            assertEquals(night, told.get(air))
+            assertTrue(Theme.c === if (night) Theme.night else Theme.day)
+        }
         service.set(null, null)
     }
 

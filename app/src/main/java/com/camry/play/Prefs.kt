@@ -9,6 +9,7 @@ class Pref(val key: String, val def: Int)
 /** 全部设置。值都是整数，读的是 SharedPreferences 自己的内存缓存，写是异步落盘。 */
 object Prefs {
     val APPEARANCE = Pref("appearance", 0)     // 0 自动（跟车灯） 1 白天 2 黑夜
+    val CAR_LOOK = Pref("car_look", 0)         // CarPlay 画面的昼夜，和 [APPEARANCE] 各管各的，取值一样
     val UI_SIZE = Pref("ui_size", 2)           // 0 小 1 中 2 大 3 超大，重新连接后生效
     val FPS = Pref("fps", 1)                   // 0 = 30 帧 1 = 60 帧
     val HUD = Pref("hud", 1)                   // HUD 转向提示

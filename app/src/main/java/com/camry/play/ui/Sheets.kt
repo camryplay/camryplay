@@ -298,6 +298,7 @@ fun quickSheet(a: MainActivity): View {
         col.add(row, MATCH, 80)
     }
     item(l, "外观", a.choice(Prefs.APPEARANCE, arrayOf("自动", "白天", "黑夜"), 92), true)
+    item(l, "CarPlay 外观", a.choice(Prefs.CAR_LOOK, arrayOf("自动", "白天", "黑夜"), 92), false)
     item(l, "HUD 转向提示", a.toggle(Prefs.HUD), false)
     item(r, "界面大小", a.choice(Prefs.UI_SIZE, SIZES, 80), true)
     item(r, "方向盘切歌", a.toggle(Prefs.WHEEL), false)

@@ -70,10 +70,12 @@ class MainActivity : Activity() {
     private val onNight = Runnable {
         Prefs[Prefs.NIGHT] = if (Car.night) 1 else 0
         applyTheme()
+        Cast.night(night(Prefs.CAR_LOOK))
     }
     private val onPref: (Pref) -> Unit = {
         when (it) {
             Prefs.APPEARANCE -> applyTheme()
+            Prefs.CAR_LOOK -> Cast.night(night(it))
             Prefs.TOP_BAR, Prefs.BOTTOM_BAR -> applyBars()
             Prefs.AUTO_START -> Boot.sync(this)
             Prefs.NO_SPEECH -> Stock.SPEECH.sync(this) { if (page == MEDIA_PAGE) show(page) }
@@ -98,6 +100,7 @@ class MainActivity : Activity() {
         projection = Projection(this) { openOverlay(::quickSheet) }
         root.addView(projection, FrameLayout.LayoutParams(MATCH, MATCH))
         pickTheme()
+        Cast.night(night(Prefs.CAR_LOOK))
         build()
         Cast.onShow = Runnable { showProjection() }
         Cast.onLeave = Runnable { hideProjection() }
@@ -149,14 +152,15 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- 主题和系统栏
 
+    /** 这一项外观设置现在是不是黑夜：自动时跟车灯。 */
+    private fun night(look: Pref): Boolean = when (Prefs[look]) {
+        1 -> false
+        2 -> true
+        else -> Car.night
+    }
+
     private fun pickTheme(): Boolean {
-        val night = when (Prefs[Prefs.APPEARANCE]) {
-            1 -> false
-            2 -> true
-            else -> Car.night
-        }
-        Cast.night(night)
-        val p = if (night) Theme.night else Theme.day
+        val p = if (night(Prefs.APPEARANCE)) Theme.night else Theme.day
         if (p === Theme.c) return false
         Theme.c = p
         return true
