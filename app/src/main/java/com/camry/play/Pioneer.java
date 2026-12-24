@@ -129,14 +129,14 @@ final class Pioneer {
         return setting.getMapType() != 0;
     }
 
-    /** 显示一个转向。[code] 是 [Turns#code] 给的图标编号。各栏的填法是实车上显示对了的那一组。 */
-    boolean turn(boolean amap, int code, int distance, String road) {
+    /** 显示一个转向。[code] 是 [Turns#code] 给的图标编号。各栏的填法是实车上显示对了的那一组。[dir] 见 [clear]，不知道时填 0。 */
+    boolean turn(boolean amap, int code, int distance, String road, float dir) {
         navi.setNaviInfoType(amap ? 1 : 2);
         navi.setNaviState(1);                 // 在导航
         navi.setArriveEventType(-1);
         navi.setMapDrawingMode(2);            // 车头朝上
         navi.setGuideState(2);                // 逐个路口提示
-        navi.setVehicleDir(0f);
+        navi.setVehicleDir(Math.max(dir, 0f));
         navi.setGuideDir(code);
         navi.setRoundAboutNum(0);             // 环岛靠图标编号认，这一栏不填
         navi.setNextRdName(road);
@@ -144,14 +144,17 @@ final class Pioneer {
         return meter.setNaviInfo(navi);
     }
 
-    /** 收回转向提示。 */
-    boolean clear(boolean amap) {
+    /**
+     * 收回转向提示。[dir] 是车头方向（正北 0，顺时针，不到 360），仪表的指南针用它；不知道是负数。
+     * 仪表在「不在导航」时也认方向，但地图画法要是有效的（填 0 指南针就没了）。
+     */
+    boolean clear(boolean amap, float dir) {
         navi.setNaviInfoType(amap ? 1 : 2);
         navi.setNaviState(2);                 // 不在导航
         navi.setArriveEventType(-1);
-        navi.setMapDrawingMode(0);
+        navi.setMapDrawingMode(dir < 0 ? 0 : 2);
         navi.setGuideState(0);
-        navi.setVehicleDir(0f);
+        navi.setVehicleDir(Math.max(dir, 0f));
         navi.setGuideDir(0);
         navi.setRoundAboutNum(0);
         navi.setNextRdName("");

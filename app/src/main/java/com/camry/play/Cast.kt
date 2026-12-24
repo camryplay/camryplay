@@ -348,6 +348,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             h.removeCallbacks(settled)
             call = Iap2Session.NO_CALL
             hud.stop("投屏断了")
+            Car.compass(false)
         }
         t?.quitSafely()
         Audio.end()
@@ -447,6 +448,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         // 取不到车速时按设置里的默认车速算
         val speed = Car.speed.let { if (it >= 0) it else Prefs.SPEEDS[Prefs[Prefs.SPEED].coerceIn(0, 2)] }
         val wait = hud.update(on, s.step, s.maneuver, s.distance, s.road, speed, lead, SystemClock.uptimeMillis(), Prefs.on(Prefs.HUD_ALWAYS))
+        Car.compass(on)
         val h = iap ?: return
         h.removeCallbacks(settled)
         if (wait > 0) h.postDelayed(settled, wait)

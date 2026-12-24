@@ -3,6 +3,10 @@ package com.camry.play
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -15,6 +19,7 @@ import android.os.Looper
  * - 昼夜：先锋的类库跟车灯；用不了就问适配层服务（[Pal]）。
  * - 车速：适配层服务，有变化才通知；它不支持就收先锋的车速脉冲；都没有就是 -1，由设置里的默认车速顶上。
  * - 方控：适配层服务。
+ * - 仪表指南针：手机导航期间收系统的 GPS（[Heading]）。
  * - 音源和麦克风：先锋的类库，怎么用在 [Route] 里。
  *
  * 所有对车机的调用都在一个专门的线程（"car"）上做，主线程不等它。没有事件时这个线程不醒。
@@ -85,12 +90,34 @@ object Car : HudFeed.Out {
     @Volatile private var shownTurn = -1
     @Volatile private var shownDistance = 0
     @Volatile private var shownRoad = ""
+    // 仪表指南针。[heading]、[locations] 只在车机线程用
+    private val heading = Heading()
+    private var locations: LocationManager? = null
+    @Volatile private var following = false
+    // 四个回调都要写全：车机的系统里后三个没有默认实现，叫到没写的会崩
+    private val onFix = object : LocationListener {
+        override fun onLocationChanged(l: Location) {
+            if (!following) return            // 退订之前已经排上队的
+            val first = heading.dir < 0
+            if (!heading.fix(l, speed)) return
+            if (first) Logs.core("指南针：拿到方向 ${heading.dir.toInt()} 度（${if (l.hasBearing()) "GPS 给的" else "按两点位置算的"}）")
+            sendHeading()
+        }
+
+        @Deprecated("系统老接口")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) = Logs.warn("指南针：车机的 GPS 没开")
+    }
+
     /** 仪表要求重发时，等原厂那一次写完了，再把我们的箭头写回去。 */
     private val resend = Runnable {
         val m = shownTurn
         if (m >= 0) {
             Logs.core("HUD 补发：动作 $m，$shownDistance 米，$shownRoad")
             sendTurn(m, shownDistance, shownRoad, ::turnResult)
+        } else if (heading.dir >= 0) {
+            clearTurn(::turnResult)
         }
     }
 
@@ -169,6 +196,7 @@ object Car : HudFeed.Out {
     private fun connect(app: Context, looper: Looper) {
         guard = app.getSharedPreferences("car", Context.MODE_PRIVATE)
         val p = pioneer ?: Pioneer().also { pioneer = it }
+        locations = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager?
 
         if (!meter) meterState = attempt("meter", "仪表类库") {
             p.openMeter()
@@ -275,7 +303,7 @@ object Car : HudFeed.Out {
         onCar(done) { p ->
             val amap = p.amap()
             val code = Turns.code(maneuver, amap)
-            val ok = p.turn(amap, code, distance, road)
+            val ok = p.turn(amap, code, distance, road, heading.dir)
             Logs.v { "HUD 发送：图标 $code，$distance 米，${if (ok) "已接收" else "没有接收"}" }
             if (ok) null else "仪表没有接收"
         }
@@ -283,10 +311,43 @@ object Car : HudFeed.Out {
 
     fun clearTurn(done: ((String?) -> Unit)?) {
         onCar(done) { p ->
-            val ok = p.clear(p.amap())
+            val ok = p.clear(p.amap(), heading.dir)
             Logs.v { "HUD 发送：收回，${if (ok) "已接收" else "没有接收"}" }
             if (ok) null else "仪表没有接收"
         }
+    }
+
+    /**
+     * 手机导航期间（而且 HUD 开关开着）让仪表的指南针跟着车头转。每次导航信息变了都会叫，没变化就立刻返回。
+     * 只在这期间收 GPS。结束时把方向作废：不再更新的指针会指错，不如交还原厂。
+     */
+    fun compass(on: Boolean) {
+        val h = car ?: return
+        if (on == following) return
+        following = on
+        h.post { if (on) follow() else unfollow() }
+    }
+
+    @SuppressLint("MissingPermission")        // 目标版本 22，安装时就给了
+    private fun follow() {
+        try {
+            locations?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, onFix, Looper.myLooper())
+        } catch (e: Exception) {
+            Logs.warn("指南针用不了：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun unfollow() {
+        locations?.removeUpdates(onFix)
+        val sent = heading.dir >= 0
+        heading.reset()
+        if (sent) clearTurn(::turnResult)
+    }
+
+    /** 方向变了：有箭头就连箭头一起重发，没有就只发方向。 */
+    private fun sendHeading() {
+        val m = shownTurn
+        if (m >= 0) sendTurn(m, shownDistance, shownRoad, ::turnResult) else clearTurn(::turnResult)
     }
 
     /** 把曲目显示到仪表。三个都给空串是清掉。 */
