@@ -104,10 +104,10 @@ class ScreensTest {
         return find(a.window.decorView)!!
     }
 
-    /** 整屏时每一页都放得下，不会滑。 */
+    /** 整屏时除了「导航」（行数最多，要滑）每一页都放得下，不会滑。 */
     @Test
     fun pagesFitOnTheFullScreen() {
-        for (p in 0..6) assertFalse("第 $p 页", scroller(p).canScrollVertically(1))
+        for (p in 0..6) if (p != 3) assertFalse("第 $p 页", scroller(p).canScrollVertically(1))
     }
 
     /** 矮一截（显示着顶栏）时放不下的页能滑到底，最后一行露全。 */
