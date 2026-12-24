@@ -99,7 +99,7 @@ object Route {
             manager?.abandonAudioFocus(onMusic)
         }
 
-        if (guide && !guideOn) guideOn = focus("播报", onGuide, GUIDE, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).also { Logs.v { "车机的声音设置：${p?.mixText() ?: "类库用不了"}" } }
+        if (guide && !guideOn) guideOn = focus("播报", onGuide, GUIDE, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         if (!guide && guideOn) {
             guideOn = false
             manager?.abandonAudioFocus(onGuide)

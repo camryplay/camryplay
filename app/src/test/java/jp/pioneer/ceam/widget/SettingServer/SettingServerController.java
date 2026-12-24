@@ -6,8 +6,4 @@ public class SettingServerController {
     public static volatile int mapType = 1;
     public static SettingServerController getInstance() { return it; }
     public int getMapType() { return mapType; }
-
-    public int getAudioMixMode() { return 1; }
-
-    public int getMixATT() { return 1; }
 }
