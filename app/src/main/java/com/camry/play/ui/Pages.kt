@@ -130,6 +130,7 @@ internal val SIZES = arrayOf("小", "中", "大", "超大")
 
 fun commonPage(a: MainActivity): Page = Page(a.col().apply {
     setting("外观", "本应用界面，自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true)
+    setting("CarPlay 外观", "投屏画面，自动时跟随车灯", a.choice(Prefs.CAR_LOOK, LOOKS))
     setting("界面大小", "重新连接后生效", a.choice(Prefs.UI_SIZE, SIZES))
     setting("HUD 转向提示", "转向信息显示到 HUD 和仪表", a.toggle(Prefs.HUD))
     setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL))

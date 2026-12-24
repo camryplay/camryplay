@@ -228,20 +228,22 @@ class ScreensTest {
         Prefs[Prefs.DOUBLE_PAUSE] = 0
     }
 
-    /** 媒体页行最多：显示着顶栏（车机上 71 像素）时最后一行也要整行看得见。 */
+    /** 行数多的页：显示着顶栏（车机上 71 像素）时最后一行也要整行看得见。 */
     @Test
-    fun mediaPageFitsUnderTheTopBar() {
+    fun longPagesFitUnderTheTopBar() {
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         MainActivity::class.java.getDeclaredField("topBar").apply { isAccessible = true }.setInt(a, 71)
         Prefs[Prefs.TOP_BAR] = 1
-        a.show(4)
-        shadowOf(Looper.getMainLooper()).idle()
         val page = MainActivity::class.java.getDeclaredField("content").apply { isAccessible = true }.get(a) as ViewGroup
-        val rows = page.getChildAt(0) as ViewGroup
-        val last = rows.getChildAt(rows.childCount - 1)
-        assertEquals(720 - 71 - 26 - 28 - 80, page.height)
-        assertEquals("最后一行没被压扁", a.resources.displayMetrics.density * 72, last.height.toFloat(), 0.5f)
-        assertTrue("最后一行到 ${last.bottom}，只有 ${page.height}", last.bottom <= page.height)
+        for ((i, h) in listOf(1 to 84, 2 to 84, 4 to 72)) {
+            a.show(i)
+            shadowOf(Looper.getMainLooper()).idle()
+            val rows = page.getChildAt(0) as ViewGroup
+            val last = rows.getChildAt(rows.childCount - 1)
+            assertEquals(720 - 71 - 26 - 28 - 80, page.height)
+            assertEquals("第 $i 页最后一行没被压扁", h, last.height)
+            assertTrue("第 $i 页最后一行到 ${last.bottom}，只有 ${page.height}", last.bottom <= page.height)
+        }
         Prefs[Prefs.TOP_BAR] = 0
     }
 
