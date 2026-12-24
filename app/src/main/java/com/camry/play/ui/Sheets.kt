@@ -301,6 +301,7 @@ fun quickSheet(a: MainActivity): View {
     item(l, "HUD 转向提示", a.toggle(Prefs.HUD), false)
     item(r, "界面大小", a.choice(Prefs.UI_SIZE, SIZES, 80), true)
     item(r, "方向盘切歌", a.toggle(Prefs.WHEEL), false)
+    item(l, "HUD 全程常驻", a.toggle(Prefs.HUD_ALWAYS), false)
     cols.add(l, 0, WRAP, 1f)
     cols.add(r, 0, WRAP, 1f)
     sheet.add(cols, MATCH, WRAP)

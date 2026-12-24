@@ -48,6 +48,7 @@ object Turns {
  * - 到了 0 米就收回，这个转向不再显示：距离在 0 附近来回跳时不会忽隐忽现。
  * - 同一个转向的距离突然变大很多：当成刚拿到的转向，重新判断。
  * - 导航结束、关了 HUD 开关、手机发了不认识的动作：马上收回。
+ * - 开了「全程常驻」：不看提前距离，到了 0 米也不收回，等下一个转向稳定了直接换过去。
  */
 class HudFeed(private val out: Out) {
     interface Out {
@@ -74,10 +75,10 @@ class HudFeed(private val out: Out) {
 
     /**
      * [active] 是在导航而且 HUD 开关开着；[step] 是当前这个转向在路线里的编号；[distance] 还不知道时是 -1；
-     * [speed] 是车速（km/h）；[lead] 是四档车速各自的提前距离（米）；[now] 是开机以来的毫秒数。
-     * 返回还要等多少毫秒才能认下这个转向，到时候要再调一次；不用等是 0。
+     * [speed] 是车速（km/h）；[lead] 是四档车速各自的提前距离（米）；[now] 是开机以来的毫秒数；
+     * [always] 是全程常驻。返回还要等多少毫秒才能认下这个转向，到时候要再调一次；不用等是 0。
      */
-    fun update(active: Boolean, step: Int, maneuver: Int, distance: Int, road: String, speed: Int, lead: IntArray, now: Long): Long {
+    fun update(active: Boolean, step: Int, maneuver: Int, distance: Int, road: String, speed: Int, lead: IntArray, now: Long, always: Boolean = false): Long {
         if (!active) {
             stop("没在导航或者开关关了")
             return 0
@@ -109,10 +110,12 @@ class HudFeed(private val out: Out) {
         if (this.distance >= 0 && distance - this.distance > maxOf(JUMP, this.distance / 4)) afresh()
         this.distance = distance
         if (distance == 0) passed = true
-        if (passed) {
+        if (passed && !always) {
             hide("到路口了")
-        } else if (!gate.show(distance, speed, lead)) {
+        } else if (!always && !gate.show(distance, speed, lead)) {
             hide("转向还远")
+        } else if (distance == 0 && sentDistance < 0) {
+            // 只有常驻时会到这里：刚换的转向一上来就是 0 米，多半是真距离还没到，先不动
         } else if (!shown || distance != sentDistance) {
             shown = true
             sentDistance = distance

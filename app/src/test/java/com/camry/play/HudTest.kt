@@ -229,4 +229,34 @@ class HudTest {
         hud.update(true, 6, 1, 1000, "机场路", 130, lead)
         assertEquals(listOf("turn 1 1000 机场路"), seen.take())
     }
+
+    /** 全程常驻：再远也显示，到 0 米不收回，换转向时直接换、中间不清；导航结束才收回。 */
+    @Test
+    fun alwaysOnNeverLeavesAGap() {
+        val seen = Seen()
+        val hud = HudFeed(seen)
+        val lead = intArrayOf(150, 300, 600, 1000)
+        var now = 1000L
+        fun go(step: Int, maneuver: Int, distance: Int, always: Boolean = true, active: Boolean = true) {
+            now += 1000
+            val wait = hud.update(active, step, maneuver, distance, "路$step", 60, lead, now, always)
+            if (wait > 0) hud.update(active, step, maneuver, distance, "路$step", 60, lead, now + wait, always)
+        }
+        go(1, 1, 12000)
+        go(1, 1, 40)
+        go(1, 1, 0)
+        assertEquals(listOf("turn 1 12000 路1", "turn 1 40 路1", "turn 1 0 路1"), seen.take())
+        // 新转向的距离还没到、或者先报 0：原来的不动
+        go(2, 2, -1)
+        go(2, 2, 0)
+        assertEquals(emptyList<String>(), seen.take())
+        go(2, 2, 8000)
+        assertEquals(listOf("turn 2 8000 路2"), seen.take())
+        // 半路关掉常驻：还远就收回；再打开马上回来
+        go(2, 2, 7000, always = false)
+        go(2, 2, 6900)
+        assertEquals(listOf("clear 转向还远", "turn 2 6900 路2"), seen.take())
+        go(2, 2, 6800, active = false)
+        assertEquals(listOf("clear 没在导航或者开关关了"), seen.take())
+    }
 }

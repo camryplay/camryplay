@@ -443,9 +443,10 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 把现在的转向交给 [hud]；它说要等新转向稳定的话，到时候再来一次。只在 iAP2 的线程上调。 */
     private fun guide(s: Iap2Session) {
         for (i in lead.indices) lead[i] = Prefs[Prefs.LEAD[i]]
+        val on = s.routeActive && Prefs.on(Prefs.HUD)
         // 取不到车速时按设置里的默认车速算
         val speed = Car.speed.let { if (it >= 0) it else Prefs.SPEEDS[Prefs[Prefs.SPEED].coerceIn(0, 2)] }
-        val wait = hud.update(s.routeActive && Prefs.on(Prefs.HUD), s.step, s.maneuver, s.distance, s.road, speed, lead, SystemClock.uptimeMillis())
+        val wait = hud.update(on, s.step, s.maneuver, s.distance, s.road, speed, lead, SystemClock.uptimeMillis(), Prefs.on(Prefs.HUD_ALWAYS))
         val h = iap ?: return
         h.removeCallbacks(settled)
         if (wait > 0) h.postDelayed(settled, wait)

@@ -147,8 +147,11 @@ fun displayPage(a: MainActivity): Page = Page(a.col().apply {
 
 fun naviPage(a: MainActivity): Page = Page(a.col().apply {
     val c = Theme.c
-    setting("HUD 转向提示", "车机自带地图导航时不接管", a.toggle(Prefs.HUD), true)
-    add(a.row().apply { add(a.caption("提前距离", "按车速（km/h）分四档，越快越早提示")) }, MATCH, 76, mt = 12)
+    val h = 72   // 全部要在一屏里放下
+    setting("HUD 转向提示", "车机自带地图导航时不接管", a.toggle(Prefs.HUD), true, h)
+    setting("全程常驻", "导航时一直显示下一个转向，不看下面的提前距离", a.toggle(Prefs.HUD_ALWAYS), h = h)
+    line()
+    add(a.row().apply { add(a.caption("提前距离", "按车速（km/h）分四档，越快越早提示")) }, MATCH, h)
     val now = if (Car.speed < 0) -1 else if (Car.speed < 40) 0 else if (Car.speed < 80) 1 else if (Car.speed < 120) 2 else 3
     for (i in BANDS.indices) {
         line()
@@ -158,9 +161,9 @@ fun naviPage(a: MainActivity): Page = Page(a.col().apply {
         r.space()
         val p = Prefs.LEAD[i]
         r.add(Stepper(a, Prefs[p], "米", 50, 2000, 50) { Prefs[p] = it })
-        add(r, MATCH, 68)
+        add(r, MATCH, 64)
     }
-    setting("默认车速", "取不到车速时使用，单位 km/h", a.choice(Prefs.SPEED, arrayOf("慢 30", "中 60", "快 100")), h = 100)
+    setting("默认车速", "取不到车速时使用，单位 km/h", a.choice(Prefs.SPEED, arrayOf("慢 30", "中 60", "快 100")), h = h)
 })
 
 private val BANDS = arrayOf("40 以下", "40 – 80", "80 – 120", "120 以上")
