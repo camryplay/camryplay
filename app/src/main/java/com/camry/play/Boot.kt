@@ -81,7 +81,8 @@ class Boot : BroadcastReceiver() {
             }
         }
 
-        private const val FLOW = "com.tencent.wecarflow/"
+        /** 切到爱趣听后可能盖住我们的：爱趣听自己；原厂桌面（819B 和 813B 的页名开头一样），2026-12-24 实车见过，谁调出来的还不知道。 */
+        private val COVERS = arrayOf("com.tencent.wecarflow/" to "爱趣听", "ceam.home/.screens.screen.MM_07_02_01" to "原厂桌面")
         private val MAPS = arrayOf("com.tencent.wecarnavi/", "com.autonavi.amapauto/")
 
         /** 正在处理一次「切到爱趣听」。仪表和音源的两个通知可能挨着来，只算一次。 */
@@ -100,13 +101,20 @@ class Boot : BroadcastReceiver() {
             }, "flow").start()
         }
 
-        /** 车机自带地图在前台时不动，和原厂一样。原厂同时会打开爱趣听，它后到盖住我们的话回来一次。 */
+        /**
+         * 车机自带地图在前台时不动，和原厂一样。随后不到两秒里被 [COVERS] 盖住就回来，每种只回来一次。
+         * 用户正好在这时候自己按桌面，也会被拉回来一次。
+         */
         internal fun follow(app: Context, wait: Long) {
             if (MAPS.any { showing(it) }) return
             open(app, "切到了爱趣听，自动打开")
+            val left = COVERS.toMutableList()
             for (i in 0 until 3) {
                 Thread.sleep(wait)
-                if (!Video.front && showing(FLOW)) return open(app, "爱趣听盖住了我们，回到前台")
+                if (Video.front) continue
+                val by = left.find { showing(it.first) } ?: continue
+                left.remove(by)
+                open(app, "${by.second}盖住了我们，回到前台")
             }
         }
 

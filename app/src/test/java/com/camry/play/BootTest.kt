@@ -109,6 +109,11 @@ class BootTest {
     fun opensWhenFlowIsPicked() {
         assertEquals("爱趣听没出来", 1, follows { "u0 jp.pioneer.ceam.av/.x t1" })
         assertEquals("爱趣听盖住，只回来一次", 2, follows { "u0 com.tencent.wecarflow/.x t1" })
+        assertEquals("桌面盖住，也只回来一次", 2, follows { "u0 jp.pioneer.ceam.home/.screens.screen.MM_07_02_01 t1" })
+        assertEquals("混动的桌面", 2, follows { "u0 jp.pioneer.ceam.home/.screens.screen.MM_07_02_01_813 t1" })
+        assertEquals("桌面的别的页不管", 1, follows { "u0 jp.pioneer.ceam.home/.screens.screen.MM_07_02_09 t1" })
+        var looks = 0                          // 前两次是看地图，第三次看到爱趣听，之后是桌面
+        assertEquals("爱趣听退出后露出桌面，两次都回来", 3, follows { if (looks++ < 3) "u0 com.tencent.wecarflow/.x t1" else "u0 jp.pioneer.ceam.home/.screens.screen.MM_07_02_01 t1" })
         assertEquals("腾讯地图", 0, follows { "u0 com.tencent.wecarnavi/.x t1" })
         assertEquals("高德", 0, follows { "u0 com.autonavi.amapauto/.x t1" })
 
