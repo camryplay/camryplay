@@ -17,6 +17,7 @@ import android.os.RemoteException
 internal object Root {
     private const val SERVICE = "pioneer.pfilesdoperator"
     private const val SYSTEM_CALL = 14
+    private const val DIAG = "jp.pioneer.ceam.widget.Diag.IDiagProxy"
 
     /** 执行一条命令。返回 null 是执行了而且退出码是 0，否则是原因。 */
     fun run(cmd: String): String? {
@@ -67,6 +68,14 @@ internal object Root {
      * 重启后口子会回到平时的用法（接 U 盘、手机），要 adb 得再点一次。要一秒多。
      */
     fun adb(): String? = run("sh /system/bin/role_to_adb.sh")
+
+    /**
+     * 重启车机，请原厂的诊断服务来做（它的 reqReboot，25 号）：先走先锋自己的关机流程，存完盘再重启。
+     * 不用安卓的 `svc power reboot`：台架上试过，能重启，但途中花屏。
+     * 服务收下了会回「没有异常、true」；`service` 命令自己不管成没成都退出 0，所以看它印出来的回答。
+     * 投屏时改过、重启也还在的蓝牙设定，[Undo] 里有记录，下次启动会还原。
+     */
+    fun reboot(): String? = run("service call $DIAG 25 s16 $DIAG | grep -q '(00000000 00000001 '")
 
     /**
      * 调试页用：通道是不是真的能用。发两条命令：一条确认执行它的是 root，

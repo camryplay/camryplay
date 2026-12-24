@@ -125,7 +125,7 @@ class CarTest {
         seen()
 
         // ---- 仪表
-        assertEquals("+已接上，地图是高德，音源名发 CarPlay", Car.meterState)
+        assertEquals("+已接上，地图是高德", Car.meterState)
         // 仪表要求重发导航信息：记一行核心日志
         settle("仪表回调") { MeterServiceController.listener != null }
         val lines = Logs.core.seq

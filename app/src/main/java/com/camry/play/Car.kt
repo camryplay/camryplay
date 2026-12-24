@@ -39,6 +39,19 @@ object Car : HudFeed.Out {
     var keyAt = 0L
     var onKey: Runnable? = null
 
+    /**
+     * 车型：燃油是 819B，混动是 813B。原厂的 sysd 开机时按车写进系统属性，开着不会变，只读一次。
+     * 读不到就是「Camry」，不猜是哪一种。
+     */
+    val model: String by lazy {
+        val v = try {
+            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "sysdconf.com.ProductType") as? String
+        } catch (e: Exception) {
+            null
+        }
+        if (v.isNullOrBlank()) "Camry" else v
+    }
+
     /** 正在播放的曲目；没有时歌名是空的。只在主线程读写。 */
     var title = ""
     var artist = ""
@@ -147,7 +160,7 @@ object Car : HudFeed.Out {
         if (!meter) meterState = attempt("meter", "仪表类库") {
             p.openMeter()
             meter = true
-            "+已接上，地图是${if (p.amap()) "高德" else "腾讯"}，音源名${if (p.sourceName()) "发 CarPlay" else "类库没有这一栏"}"
+            "+已接上，地图是${if (p.amap()) "高德" else "腾讯"}"
         }
         // 接不上不影响别的，只是箭头被原厂盖掉时不会补发
         if (meter && !meterAsks) attempt("meterAsks", "仪表回调") {

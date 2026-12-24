@@ -35,13 +35,19 @@ import java.time.Duration
 @Config(sdk = [34], qualifiers = "w1280dp-h720dp-land-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreensTest {
-    private fun shot(name: String, vararg extras: Pair<String, Any>) {
+    private fun shot(name: String, vararg extras: Pair<String, Any>, tap: String? = null) {
         val i = Intent(Intent.ACTION_MAIN)
         for ((k, v) in extras) if (v is Int) i.putExtra(k, v) else i.putExtra(k, v as String)
         val controller = Robolectric.buildActivity(MainActivity::class.java, i).setup()
         val a = controller.get()
         shadowOf(Looper.getMainLooper()).idle()
         val v = a.window.decorView
+        if (tap != null) {
+            val out = ArrayList<View>()
+            v.findViewsWithText(out, tap, View.FIND_VIEWS_WITH_TEXT)
+            (out.first().parent as View).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
         assertEquals(1280, v.width)
         assertEquals(720, v.height)
         val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
@@ -259,6 +265,7 @@ class ScreensTest {
             shot("pair-$t", "demo" to "idle", "night" to night, "sheet" to "pair", "code" to "428 615")
             for (p in 1..5) shot("settings$p-$t", "demo" to "ok", "night" to night, "page" to p, "key" to 1)
             for (tab in 0..2) shot("debug$tab-$t", "demo" to "ok", "night" to night, "tab" to tab, "page" to 6, "key" to 1)
+            shot("debug-reboot-$t", "demo" to "ok", "night" to night, "tab" to 0, "page" to 6, tap = "重启车机")
             Prefs[Prefs.DEBUG] = 1
             shot("logs-$t", "demo" to "ok", "night" to night, "page" to 7, "logs" to "1")
             shot("export-$t", "demo" to "ok", "night" to night, "page" to 7, "sheet" to "export")

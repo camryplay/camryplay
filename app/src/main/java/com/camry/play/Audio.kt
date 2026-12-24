@@ -204,19 +204,22 @@ object Audio {
             if (min <= 0) throw IllegalStateException("系统不支持 $rate Hz")
             // 垫底：音乐 300 毫秒，提示音和导航播报 150 毫秒，通话和语音 60 毫秒（要跟手，垫少一点）
             val cushion = rate * (if (talk) 60 else if (music) 300 else 150) / 1000
+            // 音乐攒够 500 毫秒才出声：手机开始发音乐半秒左右会自己停一下（多数约 0.35 秒），之后也不补，
+            // 只垫 300 毫秒就会放完、断一下。也记到过 0.6 秒多的，那种可能还会断：再多攒，延迟就太大了。多攒的那截没用掉的话，靠微调速率慢慢退回垫底
+            val start = if (music) rate * 500 / 1000 else cushion
             frameBytes = channels * 2
-            // 缓冲的容量是垫底的三倍：垫底上面留出两倍的余量给一下子涌过来的包
+            // 缓冲的容量：出声时攒的那么多，上面再留垫底的两倍给一下子涌过来的包
             track = AudioTrack(
                 AudioAttributes.Builder().setLegacyStreamType(if (music) Route.MEDIA else Route.GUIDE).build(),
                 AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build(),
-                maxOf(min, cushion * 3 * frameBytes), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE,
+                maxOf(min, (start + cushion * 2) * frameBytes), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE,
             )
             if (track.state != AudioTrack.STATE_INITIALIZED) {
                 track.release()
                 throw IllegalStateException("系统的播放通道建不起来")
             }
-            // 系统要等缓冲填满才开始出声：先把「满」定在垫底那么多，出声以后再放开到整个容量
-            track.setBufferSizeInFrames(cushion)
+            // 系统要等缓冲填满才开始出声：先把「满」定在 start 那么多，出声以后再放开到整个容量
+            track.setBufferSizeInFrames(start)
             playout = Playout(rate, cushion)
             silence = ByteArray(minOf(cushion, rate / 50) * frameBytes)
             speed = rate

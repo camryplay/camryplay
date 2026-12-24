@@ -135,7 +135,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             return
         }
         serve(a)
-        Logs.core("投屏已就绪，端口 $PORT，设备号 ${id.deviceId}")
+        Logs.core("投屏已就绪，端口 $PORT，设备号 ${id.deviceId}，车型 ${Car.model}")
         // 证书先读出来留着（要半秒多），手机连上来的时候就不用等
         Chip.warm()
     }
@@ -173,7 +173,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         val parts = bluetooth.split(':')
         if (parts.size == 6) for (i in 0 until 6) mac[i] = (parts[i].toIntOrNull(16) ?: 0).toByte()
         return Iap2Session.Config(
-            Link.CAR_NAME, "Camry", "Toyota", Build.SERIAL ?: "", BuildConfig.VERSION_NAME, "819B", mac,
+            Link.CAR_NAME, "Camry", "Toyota", Build.SERIAL ?: "", BuildConfig.VERSION_NAME, Car.model, mac,
             Hotspot.ssid(), Hotspot.passphrase(), Hotspot.channel(Prefs[Prefs.BAND] == 0), Hotspot.ADDRESS, PORT,
             id.deviceId, id.publicHex, tunnel,
         )
@@ -279,8 +279,15 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     override fun onCommand(type: String, params: Map<*, *>?) {
         when (type) {
             "requestUI" -> main.post { onLeave?.run() }
-            "duckAudio" -> if (Prefs.on(Prefs.DUCK)) Audio.duck(true)
-            "unduckAudio" -> Audio.duck(false)
+            "duckAudio" -> {
+                val on = Prefs.on(Prefs.DUCK)
+                Logs.v { "手机要求压低音乐，" + if (on) "压低" else "「播报降音」关着，我们不压" }
+                if (on) Audio.duck(true)
+            }
+            "unduckAudio" -> {
+                Logs.v { "手机要求恢复音乐音量" }
+                Audio.duck(false)
+            }
             "disableBluetooth" -> {
                 Logs.core("手机要求放开蓝牙，改用投屏隧道")
                 Bluetooth.release()
@@ -382,6 +389,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         val title = s.title
         val artist = s.artist
         val album = s.album
+        val elapsed = s.elapsedMs
+        val at = SystemClock.uptimeMillis()
         main.post {
             Car.title = title
             Car.artist = artist
@@ -390,7 +399,11 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             if (title == sentTitle && artist == sentArtist) return@post
             sentTitle = title
             sentArtist = artist
-            if (title.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack(title, artist, album, null)
+            // 放歌软件把歌词当歌名发：手机的进度对着歌词的时间，就知道是手机发得晚还是我们、仪表慢
+            Logs.v { "曲目：$title，手机放到 $elapsed 毫秒" }
+            if (title.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)) Car.sendTrack(title, artist, album) { problem ->
+                Logs.v { "仪表曲目${if (problem == null) "已接收" else "没发出去：$problem"}，收到后 ${SystemClock.uptimeMillis() - at} 毫秒" }
+            }
         }
     }
 

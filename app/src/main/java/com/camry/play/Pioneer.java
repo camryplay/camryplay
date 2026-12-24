@@ -108,6 +108,15 @@ final class Pioneer {
         return setting.getMapType() != 0;
     }
 
+    /** 车机自己在播报时压不压音乐：原厂声音设置里两项的原值。只给日志看，我们不改它。 */
+    String mixText() {
+        try {
+            return "导航混音 " + setting.getAudioMixMode() + "，音乐衰减输出 " + setting.getMixATT();
+        } catch (Throwable e) {
+            return "读不到（" + e.getClass().getSimpleName() + "）";
+        }
+    }
+
     /** 显示一个转向。[code] 是 [Turns#code] 给的图标编号。各栏的填法是实车上显示对了的那一组。 */
     boolean turn(boolean amap, int code, int distance, String road) {
         navi.setNaviInfoType(amap ? 1 : 2);
@@ -155,11 +164,6 @@ final class Pioneer {
         track.setArtistName(artist);
         track.setAlbumName(album);
         return meter.setAudioIQTInfo(track);
-    }
-
-    /** 音源名那一栏发不发得出去。调试页「车机状态」里看得到。 */
-    boolean sourceName() {
-        return iqtSourceName != null;
     }
 
     // ---------------------------------------------------------------- 昼夜

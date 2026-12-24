@@ -68,7 +68,7 @@ private fun statusTab(a: MainActivity): View {
         }
         val later = Probes.all.size - ok - bad
         summary.text = if (time == null) "检测中" else
-            "$ok 项正常" + (if (bad > 0) " · $bad 项异常" else "") + (if (later > 0) " · $later 项未接入" else "") + " · $time"
+            "$ok 正常" + (if (bad > 0) " · $bad 异常" else "") + (if (later > 0) " · $later 未接入" else "") + " · $time"
         summary.setTextColor(if (time == null) c.mu else if (bad > 0) c.bad else c.ok)
     }
 
@@ -79,6 +79,11 @@ private fun statusTab(a: MainActivity): View {
             body.post { if (body.isAttachedToWindow) show(clockNow()) }
         }, "probe").start()
     }
+    // 等确认时顶替左边那行字：三个按钮以外放不下两样
+    val hint = foot.add(a.label("3 秒后自动取消", 20, c.mu), 0, WRAP, 1f)
+    hint.gravity = Gravity.END
+    hint.setPadding(0, 0, a.dp(16), 0)
+    hint.visibility = View.GONE
     foot.add(a.btn("打开 adb", R.drawable.ic_usb) {
         summary.text = "正在打开 adb"
         summary.setTextColor(c.mu)
@@ -97,8 +102,43 @@ private fun statusTab(a: MainActivity): View {
         Car.retry(a)
         test()
     }, WRAP, 64)
+    foot.add(View(a), 12, 1)
+    // 和「断开连接」一样：点第一次变成确认，3 秒不点复原
+    var armed = false
+    val restart = a.btn("重启车机", R.drawable.ic_power, Btn.DANGER)
+    val disarm = Runnable {
+        armed = false
+        hint.visibility = View.GONE
+        summary.visibility = View.VISIBLE
+        restart.set("重启车机", R.drawable.ic_power, Btn.DANGER)
+    }
+    restart.setOnClickListener {
+        restart.removeCallbacks(disarm)
+        if (!armed) {
+            armed = true
+            hint.visibility = View.VISIBLE
+            summary.visibility = View.GONE
+            restart.set("确认重启", R.drawable.ic_power, Btn.DANGER_ON)
+            restart.postDelayed(disarm, 3000)
+            return@setOnClickListener
+        }
+        disarm.run()
+        summary.text = "正在重启车机"
+        summary.setTextColor(c.mu)
+        com.camry.play.Logs.core("手动重启车机")
+        Thread({
+            val problem = com.camry.play.Root.reboot() ?: return@Thread
+            com.camry.play.Logs.warn("车机没重启：$problem")
+            body.post {
+                if (!body.isAttachedToWindow) return@post
+                summary.text = "车机没重启：$problem"
+                summary.setTextColor(c.bad)
+            }
+        }, "reboot").start()
+    }
+    foot.add(restart, WRAP, 64)
     body.add(foot, MATCH, 68)
-    body.whileAttached({ test() }, {})
+    body.whileAttached({ test() }, { restart.removeCallbacks(disarm) })
     return body
 }
 
@@ -233,7 +273,6 @@ private fun musicTab(a: MainActivity): View {
         }
     }, MATCH, 68, mt = 24)
     left.add(result, MATCH, WRAP, mt = 14)
-    left.add(a.label("音源名那一栏发「CarPlay」；仪表画不画这一栏要实机看", 20, c.mu, 500), MATCH, WRAP, mt = 14)
 
     val right = a.col()
     right.add(a.label("方向盘按键", 20, c.mu), MATCH, 36)
