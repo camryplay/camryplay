@@ -18,7 +18,8 @@ class HudTest {
         assertEquals(listOf(1008, 4), listOf(Turns.code(4, true), Turns.code(4, false)))      // 掉头
         assertEquals(listOf(1012, 51), listOf(Turns.code(6, true), Turns.code(6, false)))     // 进环岛
         assertEquals(listOf(1012, 51), listOf(Turns.code(7, true), Turns.code(7, false)))     // 出环岛：和进环岛同一个图标
-        assertEquals(listOf(1009, 1), listOf(Turns.code(8, true), Turns.code(8, false)))      // 下匝道：方向不明，按直行
+        assertEquals(listOf(1005, 28), listOf(Turns.code(8, true), Turns.code(8, false)))     // 下匝道按靠右
+        assertEquals(listOf(1009, 1), listOf(Turns.code(9, true), Turns.code(9, false)))      // 上匝道：方向不明，按直行
         assertEquals(listOf(1008, 4), listOf(Turns.code(19, true), Turns.code(19, false)))    // 环岛掉头按掉头
         assertEquals(listOf(1015, 60), listOf(Turns.code(12, true), Turns.code(12, false)))   // 到达
         assertEquals(listOf(1004, 18), listOf(Turns.code(13, true), Turns.code(13, false)))   // 靠左
