@@ -172,9 +172,10 @@ class BluetoothTest {
         stop()
         Prefs.init(app)
         Prefs[Prefs.AUTO_CONNECT] = 1
+        Prefs[Prefs.STAY_CUT] = 0
         Prefs.lastPhone = ""
         for (d in 4..5) Prefs.met("02:00:00:00:00:0$d", true)
-        for (f in arrayOf("dialing", "again", "wary", "registered", "wanted", "rebuilt", "redial", "cancelled", "expecting", "patient")) field(f).setBoolean(null, false)
+        for (f in arrayOf("dialing", "again", "wary", "registered", "wanted", "rebuilt", "redial", "cancelled", "expecting", "patient", "casting")) field(f).setBoolean(null, false)
         field("dialedAt").setLong(null, Long.MIN_VALUE / 2)
         field("near").setInt(null, 0)
         field("parted").setInt(null, 0)
@@ -851,6 +852,81 @@ class BluetoothTest {
         daemon!!.phoneDown(4)
         daemon!!.phoneUp(4)
         assertEquals(2, dials)
+    }
+
+    /** 开关关着（默认）：投屏中手机自己连回来，不管它。 */
+    @Test
+    fun aPhoneThatComesBackMidCastStaysByDefault() {
+        assertEquals(0, Prefs.STAY_CUT.def)
+        casting(4)
+        daemon!!.phoneUp(4)
+        settle(5000)
+        assertEquals(listOf(4), cuts)
+    }
+
+    /** 开关开着：连回来几次就断几次，结束后不再断，照常连回来。 */
+    @Test
+    fun cutsThePhoneEveryTimeItComesBack() {
+        Prefs[Prefs.STAY_CUT] = 1
+        casting(4)
+        for (i in 2..6) {
+            daemon!!.phoneUp(4)
+            daemon!!.tell(0xcf, 4, 0, 0, 0, 1)
+            assertEquals("等几路都连完", i - 1, cuts.size)
+            settle(1000)
+            assertEquals("几条通知只断一次", i, cuts.size)
+            daemon!!.phoneDown(4)
+        }
+        assertEquals("不当成新来的手机去连串口", 1, dials)
+        daemon!!.phoneUp(4)
+        Bluetooth.rejoin()
+        settle(5000)
+        assertEquals("刚连上投屏就结束了，不能再断", 6, cuts.size)
+        assertEquals(-1, Undo.of(app).noted(Undo.PARTED))
+    }
+
+    /** 出画面时蓝牙没连着，投屏中才连上：也断，结束时连回来。 */
+    @Test
+    fun cutsAPhoneThatArrivesAfterTheFirstFrame() {
+        Prefs[Prefs.STAY_CUT] = 1
+        Bluetooth.part()
+        settle()
+        daemon!!.phoneUp(4)
+        settle(1000)
+        assertEquals(listOf(4), cuts)
+        assertEquals(0, dials)
+        daemon!!.phoneDown(4)
+        Bluetooth.rejoin()
+        settle()
+        assertEquals(listOf(4), calls)
+    }
+
+    /** 投屏中蓝牙服务死了又起来，手机跟着连回来：照样断。 */
+    @Test
+    fun cutsAgainAfterTheDaemonRestarts() {
+        Prefs[Prefs.STAY_CUT] = 1
+        casting(4)
+        die(Daemon())
+        daemon!!.phoneUp(4)
+        settle(1000)
+        assertEquals(listOf(4, 4), cuts)
+    }
+
+    /** 投屏中才打开开关：正连着的马上断。不在投屏时拨它什么都不做。 */
+    @Test
+    fun turningItOnCutsOnlyWhileCasting() {
+        Prefs[Prefs.STAY_CUT] = 1
+        daemon!!.phoneUp(4)
+        Bluetooth.recut()
+        settle(5000)
+        assertEquals(emptyList<Int>(), cuts)
+        Prefs[Prefs.STAY_CUT] = 0
+        casting(4)
+        daemon!!.phoneUp(4)
+        Prefs[Prefs.STAY_CUT] = 1
+        Bluetooth.recut()
+        settle()
+        assertEquals(listOf(4, 4), cuts)
     }
 
     /** 0.1.7～0.1.22 投屏时没了、换成现在这版：串口还连着，设定只剩串口。要改回原来的，不然蓝牙电话再也连不上。 */

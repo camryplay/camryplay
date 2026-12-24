@@ -372,6 +372,14 @@ internal object Bluetooth : IBinder.DeathRecipient {
             DEVICE_UP -> {
                 val now = here()
                 if (now > 0) paged(0) else if (n[1] < 0) resume()
+                // 投屏时又连上了：再断开。用户点了要连的那台不拦
+                if (now > 0 && casting && calling == 0 && Prefs.on(Prefs.STAY_CUT)) {
+                    near = now
+                    phones()
+                    bt?.removeCallbacks(cut)
+                    bt?.postDelayed(cut, CUT_MS)
+                    return
+                }
                 // 蓝牙电话是我们断开的：手机还在
                 val up = if (now == 0 && parted > 0) near else now
                 // 用户点了叫车机去连的那台：连上了就接着连串口，关着「自动连接」也一样
@@ -524,19 +532,43 @@ internal object Bluetooth : IBinder.DeathRecipient {
     /** 热点重起好了要去连手机，可是它的蓝牙电话还没连回来：连回来了就去连。 */
     private var redial = false
 
-    /** 断开手机的蓝牙电话。先记一笔：app 没了的话下次启动时连回去。哪条线程都能调。 */
+    /** 出了画面、投屏还没结束。 */
+    private var casting = false
+
+    /**
+     * 手机连上以后等这么久再断：几路服务是一路一路连的，每一路都会来通知，等它们连完，合成一次。
+     * 手机要是不停地连回来，这也限住了我们断的快慢。
+     */
+    private const val CUT_MS = 1000L
+
+    /** 断开手机的蓝牙电话。先记一笔：app 没了的话下次启动时连回去。 */
+    private val cut = Runnable {
+        val dev = here()
+        if (!casting || dev <= 0) return@Runnable
+        // 已经断开过一台的，记录留给它：投屏结束要连回来的是它
+        if (parted == 0) {
+            if (!Undo.of(app).note(Undo.PARTED, dev)) return@Runnable
+            parted = dev
+        }
+        val r = call(DEVICE_DISCONNECT, { it.writeInt(dev) }) {}
+        Logs.core("投屏期间断开手机的蓝牙电话和音乐，结果 $r")
+        if (r != 0 && parted == dev) {
+            parted = 0
+            Undo.of(app).done(Undo.PARTED)
+        }
+    }
+
+    /** 出画面了：断开手机的蓝牙电话。哪条线程都能调。 */
     fun part() {
         bt?.post {
-            val dev = here()
-            if (dev <= 0 || parted > 0 || !Undo.of(app).note(Undo.PARTED, dev)) return@post
-            parted = dev
-            val r = call(DEVICE_DISCONNECT, { it.writeInt(dev) }) {}
-            Logs.core("投屏期间断开手机的蓝牙电话和音乐，结果 $r")
-            if (r != 0) {
-                parted = 0
-                Undo.of(app).done(Undo.PARTED)
-            }
+            casting = true
+            if (parted == 0) cut.run()
         }
+    }
+
+    /** 「断开蓝牙」拨动了：打开时手机要是正连着，马上断开。哪条线程都能调。 */
+    fun recut() {
+        bt?.post { if (Prefs.on(Prefs.STAY_CUT)) cut.run() }
     }
 
     /**
@@ -545,6 +577,8 @@ internal object Bluetooth : IBinder.DeathRecipient {
      */
     fun rejoin() {
         bt?.post {
+            casting = false
+            bt?.removeCallbacks(cut)
             val dev = if (parted > 0) parted else if (here() == 0 && paging == 0) device(last()) else 0
             parted = 0
             if (dev <= 0) return@post

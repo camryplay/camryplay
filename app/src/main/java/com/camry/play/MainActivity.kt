@@ -77,6 +77,7 @@ class MainActivity : Activity() {
             Prefs.APPEARANCE -> applyTheme()
             Prefs.CAR_LOOK -> Cast.night(night(it))
             Prefs.TOP_BAR, Prefs.BOTTOM_BAR -> applyBars()
+            Prefs.STAY_CUT -> Bluetooth.recut()
             Prefs.AUTO_START -> Boot.sync(this)
             Prefs.NO_SPEECH -> Stock.SPEECH.sync(this) { if (page == MEDIA_PAGE) show(page) }
             Prefs.NO_FLOW -> Stock.FLOW.sync(this) { if (page == MEDIA_PAGE) show(page) }

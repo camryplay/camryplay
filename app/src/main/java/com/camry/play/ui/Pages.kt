@@ -177,12 +177,14 @@ fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
 })
 
 fun basePage(a: MainActivity): Page = Page(a.col().apply {
-    setting("开机自启", "车机上电后自动打开", a.toggle(Prefs.AUTO_START), true)
-    setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT))
-    setting("顶栏", "显示车机顶部状态栏，默认关", a.toggle(Prefs.TOP_BAR))
-    setting("底栏", "显示车机底部的悬浮快捷条，默认关", a.toggle(Prefs.BOTTOM_BAR))
-    setting("热点频段", "5 GHz 更快，重新连接后生效", a.choice(Prefs.BAND, arrayOf("5 GHz", "2.4 GHz")))
-    setting("版本", "CamryPlay", a.label(BuildConfig.VERSION_NAME, 24, Theme.c.mu))
+    val h = 72   // 七行，显示着顶栏时也要放得下
+    setting("开机自启", "车机上电后自动打开", a.toggle(Prefs.AUTO_START), true, h)
+    setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT), h = h)
+    setting("断开蓝牙", "投屏时手机蓝牙连回来就断开，默认关", a.toggle(Prefs.STAY_CUT), h = h)
+    setting("顶栏", "显示车机顶部状态栏，默认关", a.toggle(Prefs.TOP_BAR), h = h)
+    setting("底栏", "显示车机底部的悬浮快捷条，默认关", a.toggle(Prefs.BOTTOM_BAR), h = h)
+    setting("热点频段", "5 GHz 更快，重新连接后生效", a.choice(Prefs.BAND, arrayOf("5 GHz", "2.4 GHz")), h = h)
+    setting("版本", "CamryPlay", a.label(BuildConfig.VERSION_NAME, 24, Theme.c.mu), h = h)
 })
 
 /** 两列等宽的格子，每格一个 View。 */
