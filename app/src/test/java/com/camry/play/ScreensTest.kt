@@ -104,17 +104,17 @@ class ScreensTest {
         return find(a.window.decorView)!!
     }
 
-    /** 整屏时除了「导航」「媒体」（行数多，要滑）每一页都放得下，不会滑。 */
+    /** 整屏时除了「导航」「媒体」「基础」（行数多，要滑）每一页都放得下，不会滑。 */
     @Test
     fun pagesFitOnTheFullScreen() {
-        for (p in 0..6) if (p != 3 && p != 4) assertFalse("第 $p 页", scroller(p).canScrollVertically(1))
+        for (p in 0..6) if (p !in 3..5) assertFalse("第 $p 页", scroller(p).canScrollVertically(1))
     }
 
     /** 矮一截（显示着顶栏）时放不下的页能滑到底，最后一行露全。 */
     @Test
     @Config(qualifiers = "w1280dp-h649dp-land-mdpi")
     fun tallPageScrollsToTheEnd() {
-        for (p in 3..4) {
+        for (p in 3..5) {
             val s = scroller(p)
             assertTrue(s.canScrollVertically(1))
             s.scrollTo(0, 10000)
@@ -266,14 +266,14 @@ class ScreensTest {
         Prefs[Prefs.DOUBLE_PAUSE] = 0
     }
 
-    /** 行数多的页：显示着顶栏（车机上 71 像素）时最后一行也要整行看得见。 */
+    /** 不滑就该放得下的页（「导航」「媒体」「基础」要滑，见 [tallPageScrollsToTheEnd]）：显示着顶栏（车机上 71 像素）时最后一行也要整行看得见。 */
     @Test
     fun longPagesFitUnderTheTopBar() {
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         MainActivity::class.java.getDeclaredField("topBar").apply { isAccessible = true }.setInt(a, 71)
         Prefs[Prefs.TOP_BAR] = 1
         val page = MainActivity::class.java.getDeclaredField("content").apply { isAccessible = true }.get(a) as ViewGroup
-        for ((i, h) in listOf(1 to 84, 2 to 84, 5 to 72)) {
+        for ((i, h) in listOf(1 to 84, 2 to 84)) {
             a.show(i)
             shadowOf(Looper.getMainLooper()).idle()
             val rows = (page.getChildAt(0) as ScrollView).getChildAt(0) as ViewGroup

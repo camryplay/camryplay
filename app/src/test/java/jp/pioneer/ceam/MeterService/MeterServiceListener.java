@@ -5,4 +5,5 @@ public class MeterServiceListener {
     public void OnNotifySetNaviInfo() { }
     public void OnNotifySetAudioData() { }
     public void OnNotifySetAudioSource() { }
+    public void OnNotifyChangeAudioSource(int source) { }
 }

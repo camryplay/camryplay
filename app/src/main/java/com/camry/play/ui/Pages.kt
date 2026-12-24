@@ -176,7 +176,7 @@ fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
     setting("仪表音源名", "投屏时显示 CarPlay，断开后还原", a.toggle(Prefs.METER_NAME), h = h)
     setting("仪表图标", "仪表自带的 0 到 ${Meter.ICONS} 号，要先打开仪表音源名",
         Stepper(a, Prefs[Prefs.METER_ICON], "", 0, Meter.ICONS, 1) { Prefs[Prefs.METER_ICON] = it }, h = h)
-    setting("仪表专辑", "第三行显示专辑，要先打开仪表音源名", a.toggle(Prefs.METER_ALBUM), h = h)
+    setting("仪表专辑", "第三行显示专辑，打开仪表音源名后才有效果", a.toggle(Prefs.METER_ALBUM), h = h)
     setting("仪表歌词", "音乐软件开着车载歌词时显示歌词，关着只显示歌名", a.toggle(Prefs.METER_LYRICS), h = h)
     setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL), h = h)
     setting("双击暂停", "连按两下上一首，暂停或继续；单击上一首会慢 0.4 秒", a.toggle(Prefs.DOUBLE_PAUSE), h = h)
@@ -187,9 +187,11 @@ fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
 })
 
 fun basePage(a: MainActivity): Page = Page(a.col().apply {
-    val h = 72   // 七行，显示着顶栏时也要放得下
+    val h = 72
     setting("开机自启", "车机上电后自动打开", a.toggle(Prefs.AUTO_START), true, h)
+    setting("自动打开", "仪表或 MODE 键切到爱趣听时，打开 CamryPlay", a.toggle(Prefs.AUTO_OPEN), h = h)
     setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT), h = h)
+    setting("拦截 MODE", "CamryPlay 在前台或投屏时，方向盘 MODE 键不切音源", a.toggle(Prefs.BLOCK_MODE), h = h)
     setting("断开蓝牙", "投屏时手机蓝牙连回来就断开，默认关", a.toggle(Prefs.STAY_CUT), h = h)
     setting("顶栏", "显示车机顶部状态栏，默认关", a.toggle(Prefs.TOP_BAR), h = h)
     setting("底栏", "显示车机底部的悬浮快捷条，默认关", a.toggle(Prefs.BOTTOM_BAR), h = h)

@@ -22,10 +22,12 @@ object Prefs {
     val AUTO_START = Pref("auto_start", 1)
     val METER_TRACK = Pref("meter_track", 1)   // 仪表曲目
     val METER_NAME = Pref("meter_name", 0)     // 仪表媒体页的名字改成 CarPlay。关着就完全不动仪表服务的内存，见 [Meter]
-    val METER_ALBUM = Pref("meter_album", 0)   // 仪表第三行填专辑，上一项开着才有用
+    val METER_ALBUM = Pref("meter_album", 1)   // 仪表第三行填专辑，上一项开着才有用
     val METER_LYRICS = Pref("meter_lyrics", 0) // 音乐软件把歌词放进歌名时显示歌词；关着换回歌名
     val METER_ICON = Pref("meter_icon", 12)    // 仪表媒体页的图标编号，METER_NAME 开着才有用
     val VOICE_KEY = Pref("voice_key", 0)       // 0 Siri 1 车机语音
+    val AUTO_OPEN = Pref("auto_open", 1)       // 用户切到爱趣听时打开我们的界面，见 [Boot.flow]
+    val BLOCK_MODE = Pref("block_mode", 1)     // 在前台或投屏时拦下方向盘 MODE 键
     val DUCK = Pref("duck", 1)                 // 播报降音
     val NO_SPEECH = Pref("no_speech", 0)       // 禁用腾讯语音。这两项以系统里的实际情况为准，见 [Stock]
     val NO_FLOW = Pref("no_flow", 0)           // 禁用爱趣听

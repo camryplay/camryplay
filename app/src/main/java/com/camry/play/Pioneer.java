@@ -47,11 +47,17 @@ final class Pioneer {
         /** 车机的音源换了。 */
         void source();
 
+        /** 用户在仪表上或者按 MODE 键切到了爱趣听。我们自己切的不算。 */
+        void flowPicked();
+
         /** 方向盘语音键按下、松开。返回 true 是我们接了，原厂不再处理。系统等着这个结果，不能慢。 */
         boolean voice(boolean down);
 
         /** 方向盘电话键按下、松开。返回值和 [voice] 一样。 */
         boolean phone(boolean down);
+
+        /** 方向盘 MODE 键按下。返回 true 是拦下了，连同它的重复和松开，原厂不再切音源。 */
+        boolean mode();
 
         /** 按下了一个我们不接的键，照旧归原厂。 */
         void otherKey(int code);
@@ -118,6 +124,11 @@ final class Pioneer {
             @Override
             public void OnNotifySetAudioSource() {
                 events.meterAsksTrack(true);
+            }
+
+            @Override
+            public void OnNotifyChangeAudioSource(int source) {
+                if (source == MEDIA_SOURCE) events.flowPicked();
             }
         };
         meterRef = new WeakReference<>(meterListener);
@@ -227,19 +238,21 @@ final class Pioneer {
         gps.registerListener(speedRef);
     }
 
-    // ---------------------------------------------------------------- 方向盘语音键、电话键
+    // ---------------------------------------------------------------- 方向盘语音键、电话键、MODE 键
 
     private static final int KEY_VOICE = 570;     // 先锋加的 KEYCODE_EXTEND_WIRED_VR
     private static final int KEY_PHONE = 561;     // KEYCODE_EXTEND_WIRED_PHONE
+    private static final int KEY_MODE = 567;      // KEYCODE_EXTEND_WIRED_MODE
     /** 车机按这个数从小到大问每一家要不要这个键。系统界面登记在 0、10、11，语音键它在 11 才处理，我们排在它前面。 */
     private static final int BEFORE_SYSTEM = 5;
 
-    /** 开始收语音键和电话键。只是登记在系统的内存里，我们的进程一没，系统自己就去掉。 */
+    /** 开始收语音键、电话键、MODE 键。只是登记在系统的内存里，我们的进程一没，系统自己就去掉。 */
     void openKeys(Context context, final Events events) {
         keyListener = new KeyManagerListener() {
             // 按下是我们接的，松开和重复也归我们
             private boolean voice;
             private boolean phone;
+            private boolean mode;
 
             @Override
             public boolean onKeyEvent(KeyEvent e) {
@@ -264,6 +277,12 @@ final class Pioneer {
                     }
                     return ours;
                 }
+                if (code == KEY_MODE) {
+                    if (first) mode = events.mode();
+                    boolean ours = mode;
+                    if (!down) mode = false;
+                    if (ours) return true;
+                }
                 if (first) events.otherKey(code);
                 return false;
             }
@@ -273,6 +292,9 @@ final class Pioneer {
     }
 
     // ---------------------------------------------------------------- 音源、麦克风
+
+    private static final int TURNING_ON = 1;     // 这个音源要上了。随后是 2（换好了），旧的那个是 0
+    private static final int BY_MODE_KEY = 3;    // 原因：按了 MODE 键
 
     /** 开始收音源变化。回调在调用这个方法的线程上。 */
     void openSource(final Events events) {
@@ -287,6 +309,7 @@ final class Pioneer {
             @Override
             public void onCurSourceChanged(int display, int source, int state, int reason) {
                 events.source();
+                if (display == FRONT && source == MEDIA_SOURCE && state == TURNING_ON && reason == BY_MODE_KEY) events.flowPicked();
             }
         };
         mediaRef = new WeakReference<>(mediaListener);

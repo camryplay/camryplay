@@ -5,9 +5,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 车机上电后打开我们的界面（设置里的「开机自启」）。只靠收系统的通知，不往系统里放任何东西。
+ * 自己打开我们的界面：车机上电后（设置里的「开机自启」），用户切到爱趣听时（「自动打开」，见 [flow]）。
+ *
+ * 上电：只靠收系统的通知，不往系统里放任何东西。
  *
  * 车机平时上电是恢复内存快照，不是重新开机。实测（2026-12-23）上电 1 秒后系统会专门给我们这个包名发一条
  * 「开机完成」；先锋上电时发的 [RESUME] 留作后备，它要排队，晚得多。
@@ -75,6 +78,35 @@ class Boot : BroadcastReceiver() {
                     realName = true
                     return open(app, "实名认证页盖住了我们，回到前台")
                 }
+            }
+        }
+
+        private const val FLOW = "com.tencent.wecarflow/"
+        private val MAPS = arrayOf("com.tencent.wecarnavi/", "com.autonavi.amapauto/")
+
+        /** 正在处理一次「切到爱趣听」。仪表和音源的两个通知可能挨着来，只算一次。 */
+        private val picked = AtomicBoolean()
+
+        /** 用户切到了爱趣听：开关开着、我们不在前台，就打开。哪个线程都能调。 */
+        fun flow(context: Context) {
+            if (!Prefs.on(Prefs.AUTO_OPEN) || Video.front || !picked.compareAndSet(false, true)) return
+            val app = context.applicationContext
+            Thread({
+                try {
+                    follow(app, 600)
+                } finally {
+                    picked.set(false)
+                }
+            }, "flow").start()
+        }
+
+        /** 车机自带地图在前台时不动，和原厂一样。原厂同时会打开爱趣听，它后到盖住我们的话回来一次。 */
+        internal fun follow(app: Context, wait: Long) {
+            if (MAPS.any { showing(it) }) return
+            open(app, "切到了爱趣听，自动打开")
+            for (i in 0 until 3) {
+                Thread.sleep(wait)
+                if (!Video.front && showing(FLOW)) return open(app, "爱趣听盖住了我们，回到前台")
             }
         }
 

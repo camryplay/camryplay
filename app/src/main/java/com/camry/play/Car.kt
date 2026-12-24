@@ -124,6 +124,9 @@ object Car : HudFeed.Out {
     /** 仪表来要曲目或音源时，也等原厂应答完了再发。两个通知挨着来只发一次。 */
     private val resendTrack = Runnable { Cast.trackAgain() }
 
+    /** 用户切到爱趣听时做的事，[start] 时填好。 */
+    private var flow: Runnable? = null
+
     private val fromCar = object : Pioneer.Events, Pal.Events {
         override fun night(night: Boolean) {
             main.post { Car.night = night }
@@ -154,6 +157,12 @@ object Car : HudFeed.Out {
 
         override fun voice(down: Boolean) = Cast.siriKey(down)
 
+        override fun flowPicked() {
+            flow?.run()
+        }
+
+        override fun mode() = Cast.modeKey()
+
         override fun phone(down: Boolean) = Cast.phoneKey(down)
 
         override fun otherKey(code: Int) = Cast.otherKey(code)
@@ -173,6 +182,7 @@ object Car : HudFeed.Out {
     fun start(context: Context) {
         if (car != null) return
         val app = context.applicationContext
+        flow = Runnable { Boot.flow(app) }
         val t = HandlerThread("car")
         t.start()
         val h = Handler(t.looper)

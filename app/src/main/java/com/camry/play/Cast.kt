@@ -263,6 +263,16 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         return true
     }
 
+    /**
+     * 方向盘 MODE 键按下。我们在前台或者正在投屏时拦下：原厂会切到下一个音源，投屏的音乐就断了，还会弹出它的页面。
+     * 返回 false 还给车机。
+     */
+    fun modeKey(): Boolean {
+        if (!Prefs.on(Prefs.BLOCK_MODE) || !Video.front && iap == null) return false
+        Logs.core("方向盘 MODE 键按下，拦下了")
+        return true
+    }
+
     /** 有电话时按了别的键：记下编号。电话键在别的车上要是不是 561，日志里看得出来。 */
     fun otherKey(code: Int) {
         if (call != Iap2Session.NO_CALL) Logs.core("有电话时按了别的键：$code")

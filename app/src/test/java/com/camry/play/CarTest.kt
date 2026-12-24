@@ -203,6 +203,42 @@ class CarTest {
             assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, 561)))
             assertFalse(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_UP, 561)))
         }
+        // MODE 键：在前台或投屏时整个拦下，否则和开关关着时都还给车机
+        fun mode(): List<Boolean> = listOf(
+            KeyEvent(KeyEvent.ACTION_DOWN, 567), KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, 567, 1), KeyEvent(KeyEvent.ACTION_UP, 567),
+        ).map { keys.onKeyEvent(it) }
+        val passed = listOf(false, false, false)
+        val blocked = listOf(true, true, true)
+        assertEquals(passed, mode())
+        Video.front = true
+        assertEquals(blocked, mode())
+        Prefs[Prefs.BLOCK_MODE] = 0
+        assertEquals(passed, mode())
+        Prefs[Prefs.BLOCK_MODE] = 1
+        // 按下时拦了，松开时哪怕已经不在前台也要拦完
+        assertTrue(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, 567)))
+        Video.front = false
+        assertTrue(keys.onKeyEvent(KeyEvent(KeyEvent.ACTION_UP, 567)))
+        assertEquals(passed, mode())
+        cast("iap", android.os.Handler(Looper.getMainLooper()))
+        assertEquals("投屏中切到了别的界面", blocked, mode())
+        Cast::class.java.getDeclaredField("iap").run { isAccessible = true; set(Cast, null) }
+
+        // 切到爱趣听：仪表上选的、MODE 键换的算；别的音源、换好后的第二次通知、我们自己切的不算
+        var flows = 0
+        Car::class.java.getDeclaredField("flow").run { isAccessible = true; set(Car, Runnable { flows++ }) }
+        asks.OnNotifyChangeAudioSource(201)
+        assertEquals(0, flows)
+        asks.OnNotifyChangeAudioSource(300)
+        assertEquals(1, flows)
+        val media = jp.pioneer.ceam.MediaManager.MediaController.listener!!.get()!!
+        media.onCurSourceChanged(1, 300, 1, 2)
+        media.onCurSourceChanged(1, 300, 2, 3)
+        media.onCurSourceChanged(1, 201, 1, 3)
+        assertEquals(1, flows)
+        media.onCurSourceChanged(1, 300, 1, 3)
+        assertEquals(2, flows)
+
         // 投屏中没有电话：按下、长按的重复、松开都吞掉，不让原厂打开电话页；投屏结束又还给车机
         cast("call", 0)
         Cast::class.java.getDeclaredField("iap").run { isAccessible = true; set(Cast, android.os.Handler(Looper.getMainLooper())) }

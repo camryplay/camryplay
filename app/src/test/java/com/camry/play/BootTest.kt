@@ -96,6 +96,41 @@ class BootTest {
         assertTrue("下次上电重新算", returns("MM_07_02_09", false))
     }
 
+    /** 切到爱趣听后打开了几次界面。[top] 是每次去看时最上面的页面。 */
+    private fun follows(top: () -> String): Int {
+        Boot.showing = { top().contains(it) }
+        Boot.follow(app, 0)
+        var n = 0
+        while (shadowOf(app).nextStartedActivity != null) n++
+        return n
+    }
+
+    @Test
+    fun opensWhenFlowIsPicked() {
+        assertEquals("爱趣听没出来", 1, follows { "u0 jp.pioneer.ceam.av/.x t1" })
+        assertEquals("爱趣听盖住，只回来一次", 2, follows { "u0 com.tencent.wecarflow/.x t1" })
+        assertEquals("腾讯地图", 0, follows { "u0 com.tencent.wecarnavi/.x t1" })
+        assertEquals("高德", 0, follows { "u0 com.autonavi.amapauto/.x t1" })
+
+        fun picked(): Boolean {
+            Boot.flow(app)
+            for (i in 0 until 50) {
+                if (shadowOf(app).nextStartedActivity != null) return true
+                Thread.sleep(2)
+            }
+            return false
+        }
+        Boot.showing = { false }
+        Prefs[Prefs.AUTO_OPEN] = 0
+        assertFalse("开关关着", picked())
+        Prefs[Prefs.AUTO_OPEN] = 1
+        Video.front = true
+        assertFalse("已经在前台", picked())
+        Video.front = false
+        assertTrue(picked())
+        assertFalse("两个通知挨着来只算一次", picked())
+    }
+
     /** 上电十几秒后 4G 卡注册上网，运营商的编号变了：界面不能被重建，不然投屏画面就没了。 */
     @Test
     fun screenSurvivesTheSimRegistering() {

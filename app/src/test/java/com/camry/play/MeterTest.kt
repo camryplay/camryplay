@@ -79,12 +79,12 @@ class MeterTest {
     fun changesWhileCastingAndPutsBack() {
         Prefs[Prefs.METER_NAME] = 1
         cast(true)
-        assertEquals(listOf("apply 12 0"), ran)
+        assertEquals(listOf("apply 12 1"), ran)
         assertEquals('+', Meter.state[0])
-        go { Prefs[Prefs.METER_ALBUM] = 1 }
-        assertEquals("apply 12 1", ran.last())
+        go { Prefs[Prefs.METER_ALBUM] = 0 }
+        assertEquals("apply 12 0", ran.last())
         go { Prefs[Prefs.METER_ICON] = 5 }
-        assertEquals("选了别的图标马上换", "apply 5 1", ran.last())
+        assertEquals("选了别的图标马上换", "apply 5 0", ran.last())
         cast(false)
         assertEquals("revert", ran.last())
         assertEquals(-1, noted)
@@ -97,7 +97,7 @@ class MeterTest {
         Prefs[Prefs.METER_NAME] = 1
         cast(true)
         go { Prefs[Prefs.METER_NAME] = 0 }
-        assertEquals(listOf("apply 12 0", "revert"), ran)
+        assertEquals(listOf("apply 12 1", "revert"), ran)
         assertEquals(-1, noted)
     }
 
@@ -118,9 +118,9 @@ class MeterTest {
         cast(true)
         Meter.trial = 3
         test(true)
-        assertEquals("apply 3 0", ran.last())
+        assertEquals("apply 3 1", ran.last())
         test(false)
-        assertEquals("离开就换回设置里的", "apply 12 0", ran.last())
+        assertEquals("离开就换回设置里的", "apply 12 1", ran.last())
         assertEquals(12, Prefs[Prefs.METER_ICON])
     }
 
