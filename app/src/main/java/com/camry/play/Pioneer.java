@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.view.KeyEvent;
 
 import java.lang.ref.WeakReference;
+import java.util.HashMap;
 
 import jp.pioneer.ceam.KeyManager.KeyManagerController;
 import jp.pioneer.ceam.KeyManager.KeyManagerListener;
@@ -69,6 +70,7 @@ final class Pioneer {
     /** 爱趣听的音源编号：投屏的音乐从这里出声。 */
     static final int MEDIA_SOURCE = 300;
     private static final int FRONT = 1;       // 前排
+    private static final int USABLE = 3;      // 音源的状态：能用
 
     private MeterServiceController meter;
     private SettingServerController setting;
@@ -76,11 +78,6 @@ final class Pioneer {
     private WeakReference<MeterServiceListener> meterRef;
     private final MeterNaviInfo navi = new MeterNaviInfo();
     private final MeterAudioIQTInfo track = new MeterAudioIQTInfo();
-
-    /** 仪表音源名：发「CarPlay」，顶掉仪表上「爱趣听」那个名字。 */
-    private static final String SOURCE_NAME = "CarPlay";
-    /** 真类有没有 setSourceName 连上时探一次。本地只有自己的桩，真类在车机上，名字对不对得上要探了才知道。 */
-    private java.lang.reflect.Method iqtSourceName;
 
     private MiscController misc;
     // 监听器自己拿着：车机那边只存弱引用，我们不拿着它就被回收了
@@ -101,18 +98,13 @@ final class Pioneer {
     void openMeter() {
         setting = SettingServerController.getInstance();
         meter = MeterServiceController.getInstance();
-        try {
-            iqtSourceName = track.getClass().getMethod("setSourceName", String.class);
-        } catch (NoSuchMethodException e) {
-            iqtSourceName = null;
-        }
     }
 
     /**
      * 开始收仪表服务来要东西的通知。回调在调用这个方法的线程上。
      * - 导航：原厂的 ThirdPartyService 收到它会把车机自带导航的状态写给仪表，自带导航没在用时写的是「不在导航」，会盖掉我们的箭头。
      * - 曲目：原厂的 av 会应答，爱趣听没准备好时写的是空歌名，会盖掉我们的曲目。
-     * - 音源：原厂的 av 会回音源编号（setSourceType），那个不归我们管，我们只借这个时机把带「CarPlay」的曲目再发一遍。
+     * - 音源：原厂的 av 会回音源编号（setSourceType），那个不归我们管，我们只借这个时机把曲目再发一遍。
      */
     void openMeterAsks(final Events events) {
         meterListener = new MeterServiceListener() {
@@ -183,18 +175,29 @@ final class Pioneer {
      * 不切车机的音源：仪表显示哪一条跟着车机当前的音源走。
      */
     boolean track(String title, String artist, String album) {
-        if (iqtSourceName != null) {
-            try {
-                iqtSourceName.invoke(track, SOURCE_NAME);
-            } catch (Throwable e) {
-                // 探到了却调不通：以后不再试，别拖着曲目一起死
-                iqtSourceName = null;
-            }
-        }
         track.setTrackName(title);
         track.setArtistName(artist);
         track.setAlbumName(album);
         return meter.setAudioIQTInfo(track);
+    }
+
+    /**
+     * 把仪表「选择音源」里的列表再发一遍。仪表服务只在收到列表时取一次名字，所以改了名字要补发，它发现文字变了才会发给仪表。
+     * 内容和先后照原厂 av 开机时发的那一份：能用的是 true。爱趣听和 AUX 排在一起，AUX 要先放。
+     */
+    boolean sources(boolean aux) {
+        int[] all = media.getSourceList(FRONT);
+        if (all == null || all.length == 0) return false;      // 还没准备好，发出去仪表上就一个都不剩了
+        HashMap<Integer, Boolean> map = new HashMap<>();
+        for (int id : new int[]{202, 203, 201, 205}) map.put(id, usable(all, id));
+        if (aux) map.put(204, usable(all, 204));
+        if (usable(all, MEDIA_SOURCE)) map.put(MEDIA_SOURCE, true);
+        return meter.setSourceMap(map);
+    }
+
+    private boolean usable(int[] all, int id) {
+        for (int have : all) if (have == id) return media.getSourceStatus(id) == USABLE;
+        return false;
     }
 
     // ---------------------------------------------------------------- 昼夜

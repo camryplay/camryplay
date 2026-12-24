@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.Parcel
 import android.view.KeyEvent
 import jp.pioneer.ceam.KeyManager.KeyManagerController
+import jp.pioneer.ceam.MediaManager.MediaController
 import jp.pioneer.ceam.MeterService.MeterServiceController
 import jp.pioneer.ceam.handler.GpsChipsController
 import jp.pioneer.ceam.widget.MiscManager.MiscController
@@ -128,6 +129,30 @@ class CarTest {
 
         // ---- 仪表
         assertEquals("+已接上，地图是高德", Car.meterState)
+
+        // ---- 音源列表：仪表上的名字改了、改回去，各补发一遍；内容和车机现有的音源一致
+        val root = Meter.root
+        Meter.root = {
+            java.io.File(app.filesDir, "run/meter.txt").writeText("ok 好了\n")
+            null
+        }
+        Prefs[Prefs.METER_NAME] = 1
+        val list = "sources " + hashMapOf(201 to true, 202 to false, 203 to false, 205 to true, 300 to true)
+        for (on in booleanArrayOf(true, false)) {
+            Meter.cast(on) {}
+            var got = emptyList<String>()
+            settle("补发音源列表") { got = got + seen(); got.any { it.startsWith("sources") } }
+            assertEquals(listOf(list), got.filter { it.startsWith("sources") })
+        }
+        Prefs[Prefs.METER_NAME] = Prefs.METER_NAME.def
+        Meter.root = root
+        assertNull(result { Car.clearTurn(it) })
+        val had = MediaController.sources
+        MediaController.sources = IntArray(0)              // 车机还没准备好：不发空列表
+        Car.sendSources()
+        assertNull(result { Car.clearTurn(it) })
+        assertTrue(seen().none { it.startsWith("sources") })
+        MediaController.sources = had
         // 仪表要求重发导航信息：记一行核心日志
         settle("仪表回调") { MeterServiceController.listener != null }
         val lines = Logs.core.seq
@@ -170,7 +195,7 @@ class CarTest {
         seen()
         // 曲目：只写爱趣听那一条的文字，不切车机的音源
         assertNull(result { Car.sendTrack("海边的周末", "木吉他合集", "夏日公路", it) })
-        assertEquals(listOf("track CarPlay|海边的周末|木吉他合集|夏日公路"), seen())
+        assertEquals(listOf("track 海边的周末|木吉他合集|夏日公路"), seen())
 
         // 仪表来要曲目、要音源：没写过曲目就不碰；写过的等原厂应答完再发一遍，两个挨着来只发一次
         val asks = MeterServiceController.listener!!.get()!!
@@ -191,7 +216,7 @@ class CarTest {
         settle("曲目补发") { again.addAll(seen()); again.isNotEmpty() }
         Thread.sleep(50)
         again.addAll(seen())
-        assertEquals(listOf("track CarPlay|海边的周末|木吉他合集|"), again)
+        assertEquals(listOf("track 海边的周末|木吉他合集|"), again)
         cast("sentTitle", "")
         cast("sentArtist", "")
 

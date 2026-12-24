@@ -48,14 +48,14 @@ object Car : HudFeed.Out {
      * 车型：燃油是 819B，混动是 813B。原厂的 sysd 开机时按车写进系统属性，开着不会变，只读一次。
      * 读不到就是「Camry」，不猜是哪一种。
      */
-    val model: String by lazy {
-        val v = try {
-            Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "sysdconf.com.ProductType") as? String
-        } catch (e: Exception) {
-            null
-        }
-        if (v.isNullOrBlank()) "Camry" else v
-    }
+    val model: String by lazy { property("ProductType").ifBlank { "Camry" } }
+
+    /** 原厂 sysd 写的系统属性，读不到是空的。 */
+    private fun property(name: String): String = try {
+        Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "sysdconf.com.$name") as? String
+    } catch (e: Exception) {
+        null
+    }.orEmpty()
 
     /** 正在播放的曲目；没有时歌名是空的。只在主线程读写。 */
     var title = ""
@@ -375,6 +375,15 @@ object Car : HudFeed.Out {
     /** 把曲目显示到仪表。三个都给空串是清掉。 */
     fun sendTrack(title: String, artist: String, album: String, done: ((String?) -> Unit)?) {
         onCar(done) { p -> if (p.track(title, artist, album)) null else "仪表没有接收" }
+    }
+
+    /** 仪表里爱趣听的名字刚改过：补发音源列表，「选择音源」里才会跟着变。哪个线程都能调。 */
+    fun sendSources() {
+        onCar({ if (it != null) Logs.warn("仪表音源列表没有补发：$it") }) { p ->
+            if (!p.hasSource()) "音源类库用不了"
+            else if (p.sources(property("hasAUX").toBoolean())) null
+            else "仪表没有接收"
+        }
     }
 
     private fun onCar(done: ((String?) -> Unit)?, what: (Pioneer) -> String?) {

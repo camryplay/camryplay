@@ -85,6 +85,7 @@ internal object Meter {
         if (ok && !want || line.startsWith("none ")) undo.done(Undo.METER)
         val why = if (ok) null else line.substringAfter(' ')
         state = if (why != null) "-$why" else if (want) "+已改成 CarPlay" else "?没有改"
+        if (ok) Car.sendSources()
         // 内存改回去了，仪表上画着的还是旧的，要再发一次才会重画
         if (ok && !want) main.post { Cast.redraw() }
         if (why == null) Logs.core(if (want) "仪表媒体页改成了 CarPlay" else "仪表媒体页改回了原样")

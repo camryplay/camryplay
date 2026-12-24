@@ -15,6 +15,13 @@ public class MediaController {
 
     public int getCurSource(int display) { return source; }
 
+    /** 车机有哪些音源，其中哪些现在能用。 */
+    public static volatile int[] sources = {201, 202, 203, 204, 205, 300};
+    public static volatile java.util.List<Integer> usable = java.util.Arrays.asList(201, 205, 300);
+
+    public int[] getSourceList(int display) { return sources; }
+    public int getSourceStatus(int id) { return usable.contains(id) ? 3 : 0; }
+
     /** 像车机那样：先返回，换好以后才通知。 */
     public int change2Source(int display, int to) {
         switches++;
