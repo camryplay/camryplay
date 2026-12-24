@@ -4,8 +4,10 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationManager
 import jp.pioneer.ceam.MeterService.MeterServiceController
+import jp.pioneer.ceam.handler.GpsChipsController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,6 +61,47 @@ class HeadingTest {
         assertEquals("往北", 0f, h.dir, 1f)
     }
 
+    @Test
+    fun gyroFillsInBetweenFixes() {
+        val h = Heading()
+        assertFalse("还不知道方向，没法累加", h.gyro(20f, 100, 40))
+        assertTrue(h.fix(at(1, bearing = 0f), 40))
+        // 每秒往右转 20 度，转 90 度：一格一格走，不跳格
+        var moves = 0
+        for (i in 1..45) {
+            val was = h.dir
+            if (h.gyro(20f, 100, 40)) moves++
+            assertTrue(h.dir - was < 11.25f)
+            // 定位慢半拍，不能把指针拉回去
+            if (i % 10 == 0) assertFalse(h.fix(at(1 + i / 10, bearing = i * 2f - 20f), 40))
+        }
+        assertEquals(8, moves)
+        assertEquals(90f, h.dir, 0.1f)
+        // 走直了：头一次定位还可能是转弯时的，不用；接着的才拿来校正
+        assertFalse(h.fix(at(6, bearing = 70f), 40))
+        assertFalse(h.fix(at(7, bearing = 70f), 40))
+        assertEquals(90f, h.dir, 0.1f)
+        assertFalse(h.fix(at(8, bearing = 93f), 40))
+        assertEquals(93f, h.dir, 0.1f)
+        // 停着不累加；往左转过正北
+        assertFalse(h.gyro(-20f, 100, 0))
+        assertEquals(93f, h.dir, 0.1f)
+        for (i in 1..50) h.gyro(-20f, 100, 10)
+        assertEquals(353f, h.dir, 0.1f)
+        h.reset()
+        assertTrue("重新开始时头一次定位就算数", h.fix(at(20, bearing = 45f), 40))
+    }
+
+    @Test
+    fun doesNotFlickerBetweenTwoSectors() {
+        val h = Heading()
+        assertTrue(h.fix(at(1, bearing = 5f), 40))
+        assertFalse(h.fix(at(2, bearing = 6f), 40))
+        assertFalse(h.fix(at(3, bearing = 5f), 40))
+        assertTrue(h.fix(at(4, bearing = 7f), 40))
+        assertFalse(h.fix(at(5, bearing = 5f), 40))
+    }
+
     private fun meter(what: String): String {
         val end = System.currentTimeMillis() + 5000
         while (System.currentTimeMillis() < end) {
@@ -97,11 +140,18 @@ class HeadingTest {
         assertTrue(meter("箭头带着方向").let { it.startsWith("navi state=1") && it.endsWith("head=90.0") })
         gps.simulateLocation(at(12, bearing = 180f))
         assertTrue(meter("拐弯").let { it.contains("dist=350") && it.endsWith("head=180.0") })
+        // 陀螺仪：竖直轴往左转是正的
+        val g = GpsChipsController.GC_Gyro()
+        g.valueZ = -120f
+        g.interval = 100
+        GpsChipsController.listener.get()!!.OnGyroscopeInfoChanged(g)
+        assertTrue(meter("陀螺仪往右").let { it.contains("dist=350") && it.endsWith("head=192.0") })
         Car.clear("测试")
-        assertTrue(meter("收回箭头，方向还在").endsWith("draw=2 head=180.0"))
+        assertTrue(meter("收回箭头，方向还在").endsWith("draw=2 head=192.0"))
         Car.compass(false)
         assertTrue(meter("结束").endsWith("draw=0 head=0.0"))
         listening(false)
+        assertNull("陀螺仪也退订了", GpsChipsController.listener)
         Car.speed = was
     }
 }

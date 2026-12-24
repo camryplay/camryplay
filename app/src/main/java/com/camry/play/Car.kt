@@ -19,7 +19,7 @@ import android.os.Looper
  * - 昼夜：先锋的类库跟车灯；用不了就问适配层服务（[Pal]）。
  * - 车速：适配层服务，有变化才通知；它不支持就收先锋的车速脉冲；都没有就是 -1，由设置里的默认车速顶上。
  * - 方控：适配层服务。
- * - 仪表指南针：手机导航期间收系统的 GPS（[Heading]）。
+ * - 仪表指南针：手机导航期间收系统的 GPS 和陀螺仪（[Heading]）。
  * - 音源和麦克风：先锋的类库，怎么用在 [Route] 里。
  *
  * 所有对车机的调用都在一个专门的线程（"car"）上做，主线程不等它。没有事件时这个线程不醒。
@@ -130,6 +130,10 @@ object Car : HudFeed.Out {
     private val fromCar = object : Pioneer.Events, Pal.Events {
         override fun night(night: Boolean) {
             main.post { Car.night = night }
+        }
+
+        override fun gyro(rate: Float, ms: Int) {
+            if (following && heading.gyro(rate, ms, speed)) sendHeading()
         }
 
         override fun speed(kmh: Int) {
@@ -329,7 +333,7 @@ object Car : HudFeed.Out {
 
     /**
      * 手机导航期间（而且指南针开关开着）让仪表的指南针跟着车头转。每次导航信息变了都会叫，没变化就立刻返回。
-     * 只在这期间收 GPS。结束时把方向作废：不再更新的指针会指错，不如交还原厂。
+     * 只在这期间收 GPS 和陀螺仪。结束时把方向作废：不再更新的指针会指错，不如交还原厂。
      */
     fun compass(on: Boolean) {
         val h = car ?: return
@@ -344,11 +348,19 @@ object Car : HudFeed.Out {
             locations?.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, onFix, Looper.myLooper())
         } catch (e: Exception) {
             Logs.warn("指南针用不了：${e.message ?: e.javaClass.simpleName}")
+            return
+        }
+        // 接不上不影响别的，只是指针 1 秒才动一次
+        val looper = Looper.myLooper() ?: return
+        attempt("gyro", "陀螺仪类库") {
+            pioneer?.openGyro(fromCar, looper)
+            "+已接上"
         }
     }
 
     private fun unfollow() {
         locations?.removeUpdates(onFix)
+        pioneer?.closeGyro()
         val sent = heading.dir >= 0
         heading.reset()
         if (sent) clearTurn(::turnResult)

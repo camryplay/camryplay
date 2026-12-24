@@ -85,8 +85,8 @@ android {
         // 最低版本就是车机的版本：只为这一台车机写。
         minSdk = 25
         targetSdk = 22
-        versionCode = 44
-        versionName = "0.2.6"
+        versionCode = 45
+        versionName = "0.2.7"
         ndk { abiFilters += "armeabi-v7a" }
     }
     buildTypes {

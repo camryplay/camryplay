@@ -38,6 +38,9 @@ final class Pioneer {
         /** 车速，km/h。 */
         void speed(int kmh);
 
+        /** 陀螺仪，1 秒 10 次。[rate] 是每秒往右转多少度，[ms] 是离上一次多久。 */
+        void gyro(float rate, int ms);
+
         /** 仪表服务要各家把导航信息重发一遍。 */
         void meterAsks();
 
@@ -85,6 +88,8 @@ final class Pioneer {
     private WeakReference<MiscManagerListener> miscRef;
     private GpsChipsListener speedListener;
     private WeakReference<GpsChipsListener> speedRef;
+    private GpsChipsListener gyroListener;
+    private WeakReference<GpsChipsListener> gyroRef;
     private MediaController media;
     private MediaListener mediaListener;
     private WeakReference<MediaListener> mediaRef;
@@ -236,6 +241,26 @@ final class Pioneer {
         };
         speedRef = new WeakReference<>(speedListener);
         gps.registerListener(speedRef);
+    }
+
+    /** 开始收陀螺仪，不用了要 [closeGyro]。回调在 [looper] 的线程上。 */
+    void openGyro(final Events events, Looper looper) {
+        GpsChipsController gps = GpsChipsController.getInstance();
+        gyroListener = new GpsChipsListener(looper) {
+            @Override
+            public void OnGyroscopeInfoChanged(GpsChipsController.GC_Gyro g) {
+                events.gyro(-g.valueZ, g.interval);       // 竖直轴，往左转是正的
+            }
+        };
+        gyroRef = new WeakReference<>(gyroListener);
+        gps.registerListener(gyroRef);
+    }
+
+    void closeGyro() {
+        if (gyroRef == null) return;
+        GpsChipsController.getInstance().removeListener(gyroRef);
+        gyroRef = null;
+        gyroListener = null;
     }
 
     // ---------------------------------------------------------------- 方向盘语音键、电话键、MODE 键
