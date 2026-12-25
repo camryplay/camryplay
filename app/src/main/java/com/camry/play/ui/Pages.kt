@@ -36,7 +36,8 @@ fun connectPage(a: MainActivity): Page {
     val extra = body.add(FrameLayout(a), MATCH, WRAP)
     body.space()
     // 底部这一排按钮只用右端：屏幕底部中间是车机底栏的拉手，下面不放按钮。左端是版本号。
-    val bottom = body.add(a.row(12, Gravity.END or Gravity.CENTER_VERTICAL), MATCH, 68)
+    // 不能设成靠右对齐：中间有撑开的空白时，Android 7 会少算间隔，整排往右偏，按钮被切掉一截。
+    val bottom = body.add(a.row(12), MATCH, 68)
 
     var armed = false
     val disarm = Runnable {
