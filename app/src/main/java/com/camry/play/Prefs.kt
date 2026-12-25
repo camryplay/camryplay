@@ -15,6 +15,7 @@ object Prefs {
     val HUD = Pref("hud", 1)                   // HUD 转向提示
     val HUD_ALWAYS = Pref("hud_always", 0)     // HUD 全程常驻：不看提前距离，导航时一直显示下一个转向
     val COMPASS = Pref("compass", 1)           // 手机导航时仪表指南针跟着车头转
+    val PHONE_NAVI = Pref("phone_navi", 0)     // 投屏时拦下车机地图发往仪表和 HUD 的导航，见 [Meter]
     val WHEEL = Pref("wheel", 1)               // 方向盘切歌
     val DOUBLE_PAUSE = Pref("double_pause", 0) // 双击上一首暂停
     val AUTO_CONNECT = Pref("auto_connect", 1)

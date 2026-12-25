@@ -154,6 +154,7 @@ fun naviPage(a: MainActivity): Page = Page(a.col().apply {
     val h = 72
     setting("HUD 转向提示", "车机自带地图导航时不接管", a.toggle(Prefs.HUD), true, h)
     setting("全程常驻", "导航时一直显示下一个转向，不看下面的提前距离", a.toggle(Prefs.HUD_ALWAYS), h = h)
+    setting("屏蔽车机导航", "投屏时拦下高德、腾讯发往仪表和 HUD 的信息，断开后恢复", a.toggle(Prefs.PHONE_NAVI), h = h)
     setting("仪表指南针", "手机导航时跟着车头方向转", a.toggle(Prefs.COMPASS), h = h)
     line()
     add(a.row().apply { add(a.caption("提前距离", "按车速（km/h）分四档，越快越早提示")) }, MATCH, h)

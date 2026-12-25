@@ -25,15 +25,18 @@ class MeterTest {
     private var answer = "ok 改好了"
     private val noted get() = Undo.of(app).noted(Undo.METER)
 
+    private val guarded get() = Undo.of(app).noted(Undo.NAVI)
+
     @Before
     fun setUp() {
         Prefs.init(app)
-        for (p in arrayOf(Prefs.METER_NAME, Prefs.METER_ICON, Prefs.METER_TRACK)) Prefs[p] = p.def
+        for (p in arrayOf(Prefs.METER_NAME, Prefs.METER_ICON, Prefs.METER_TRACK, Prefs.PHONE_NAVI)) Prefs[p] = p.def
         Undo.of(app).done(Undo.METER)
+        Undo.of(app).done(Undo.NAVI)
         Meter.root = {
             ran.add(it.substringAfter("libmeter.so ").substringBefore(" >"))
             // 改之前那一笔一定已经记下了
-            assertTrue(noted >= 0)
+            assertTrue((if ("libmeter.so navi" in it) guarded else noted) >= 0)
             if (answer.isNotEmpty()) File(app.filesDir, "run/meter.txt").writeText(answer + "\n")
             null
         }
@@ -143,6 +146,48 @@ class MeterTest {
         answer = "ok 改回原样了"
         cast(false)
         assertEquals(-1, noted)
+    }
+
+    @Test
+    fun holdsBackTheStockMapsOnlyWhileCasting() {
+        Prefs[Prefs.PHONE_NAVI] = 1
+        go { Meter.start(app) }
+        assertTrue("没投屏不动", ran.isEmpty())
+        cast(true)
+        cast(false)
+        cast(false)
+        assertEquals("不碰媒体页", listOf("navi on", "navi off"), ran)
+        assertEquals(-1, guarded)
+    }
+
+    @Test
+    fun theMapSwitchWorksMidCast() {
+        cast(true)
+        go { Prefs[Prefs.PHONE_NAVI] = 1 }
+        go { Prefs[Prefs.PHONE_NAVI] = 0 }
+        assertEquals(listOf("navi on", "navi off"), ran)
+    }
+
+    @Test
+    fun letsTheStockMapsGoAfterACrash() {
+        Undo.of(app).note(Undo.NAVI, 1)
+        answer = "no 写不进去"
+        go { Meter.start(app) }
+        assertEquals("没放开就还记着", 1, guarded)
+        answer = "ok 改回原样了"
+        go { Meter.start(app) }
+        assertEquals(listOf("navi off", "navi off"), ran)
+        assertEquals(-1, guarded)
+    }
+
+    @Test
+    fun unknownMapServiceIsLeftAlone() {
+        Prefs[Prefs.PHONE_NAVI] = 1
+        answer = "none 不认识这一版车机地图服务"
+        cast(true)
+        cast(false)
+        assertEquals(listOf("navi on"), ran)
+        assertEquals(-1, guarded)
     }
 
     @Test

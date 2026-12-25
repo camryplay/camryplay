@@ -14,6 +14,7 @@
  *   meter look            只看不动
  *   meter apply 图标 专辑   图标是 0–20；专辑 1 填、0 不填
  *   meter revert          全部改回原样
+ *   meter navi look|on|off  拦不拦车机地图发往仪表的导航，见 navi()
  * 最后一行：「ok 说明」、「no 原因」，或者「none 原因」（不认识这个仪表服务，什么都没动）。退出码 0 是 ok。
  */
 #include <stdio.h>
@@ -30,6 +31,7 @@
 #include <unistd.h>
 
 #define SERVER "/system/bin/MeterServer"
+#define NAVI "jp.pioneer.ceam.thirdpartyservice"
 #define LIBRARY "/system/lib/libmeterservice.so"
 
 /* 下面的位置都是库里的地址；这个库的第一段从 0x1000 算起。 */
@@ -110,7 +112,7 @@ static pid_t find_server(void) {
 }
 
 /* 库从哪个地址开始映射（文件开头那一段）。 */
-static uint32_t mapped_at(pid_t pid) {
+static uint32_t mapped_at(pid_t pid, const char *library) {
     char path[64], line[512];
     uint32_t at = 0;
     snprintf(path, sizeof path, "/proc/%d/maps", pid);
@@ -120,7 +122,7 @@ static uint32_t mapped_at(pid_t pid) {
         unsigned long start, offset;
         char name[256] = "";
         if (sscanf(line, "%lx-%*x %*s %lx %*s %*s %255s", &start, &offset, name) < 3) continue;
-        if (offset == 0 && !strcmp(name, LIBRARY)) at = start;
+        if (offset == 0 && !strcmp(name, library)) at = start;
     }
     fclose(f);
     return at;
@@ -188,16 +190,80 @@ static int rewrite(pid_t pid, uint32_t at, const uint8_t *code) {
     return 0;
 }
 
+/* 名字正好是 [NAVI] 的进程；它另外几个带冒号后缀的不碰仪表。 */
+static pid_t find_navi(void) {
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    pid_t found = 0;
+    if (!d) return 0;
+    while (!found && (e = readdir(d))) {
+        char path[64], name[sizeof NAVI] = "";
+        pid_t pid = atoi(e->d_name);
+        if (pid <= 0) continue;
+        snprintf(path, sizeof path, "/proc/%d/cmdline", pid);
+        int f = open(path, O_RDONLY | O_CLOEXEC);
+        if (f < 0) continue;
+        if (read(f, name, sizeof name) == sizeof name && !memcmp(name, NAVI, sizeof name)) found = pid;
+        close(f);
+    }
+    closedir(d);
+    return found;
+}
+
+/*
+ * 高德和腾讯地图的导航都由原厂的 ThirdPartyService 写给仪表，走它自己进程里的 MeterClient::onNaviInfo 和
+ * onMapExit。两个函数都是「没连上仪表服务就跳过」，把那一条 2 字节的判断换成「总是跳到结尾」，就什么都不发。
+ * 只动那个进程里的那一份；我们自己发导航用的是我们进程里的另一份，不受影响。
+ * 每处只换一条指令，正跑到哪里都不会出错，不用叫停它。
+ * 1.000062、065、132 和台架上这两段一样。
+ */
+static int navi(const char *what) {
+    static const struct {
+        uint32_t at;                                  /* 从这里核对 8 个字节 */
+        uint8_t place, stock[8], ours[2];             /* 要换的在第几个字节 */
+    } SPOTS[2] = {
+        {0xd774, 4, {0xd8, 0xf8, 0x14, 0x00, 0x20, 0xb1, 0x01, 0x68}, {0x0f, 0xe0}},
+        {0xd7c8, 2, {0x60, 0x69, 0x18, 0xb1, 0x01, 0x68, 0x09, 0x6d}, {0x02, 0xe0}},
+    };
+    int on = !strcmp(what, "on"), look = !strcmp(what, "look"), changed = 0;
+    if (!on && !look && strcmp(what, "off")) return say(2, "none", "用法不对");
+    pid_t pid = find_navi();
+    if (!pid) return say(2, "none", "找不到车机的地图服务");
+    uint32_t library = mapped_at(pid, "/system/lib/libmeterservice_jni.so");
+    if (!library) return say(2, "none", "车机的地图服务没有接仪表");
+    library -= 0x2000;                                /* 这个库的第一段从 0x2000 算起 */
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/mem", pid);
+    mem = open(path, O_RDWR | O_CLOEXEC);
+    if (mem < 0) return say(2, "none", "读不了车机地图服务的内存");
+    for (int i = 0; i < 2; i++) {
+        uint8_t now[8], ours[8];
+        memcpy(ours, SPOTS[i].stock, 8);
+        memcpy(ours + SPOTS[i].place, SPOTS[i].ours, 2);
+        if (!peek(library + SPOTS[i].at, now, 8)) return say(3, "none", "读不了车机地图服务的代码");
+        if (!memcmp(now, ours, 8)) changed++;
+        else if (memcmp(now, SPOTS[i].stock, 8)) return say(3, "none", "不认识这一版车机地图服务");
+    }
+    if (look) return say(0, "ok", changed == 2 ? "拦着" : changed ? "只拦了一半" : "是原样");
+    for (int i = 0; i < 2; i++) {
+        const uint8_t *want = on ? SPOTS[i].ours : SPOTS[i].stock + SPOTS[i].place;
+        if (changed != (on ? 2 : 0) && !poke(library + SPOTS[i].at + SPOTS[i].place, want, 2))
+            return say(5, "no", "车机地图服务的内存写不进去");
+    }
+    return say(0, "ok", on ? "拦下了" : "改回原样了");
+}
+
 int main(int argc, char **argv) {
     const char *what = argc > 1 ? argv[1] : "";
     int apply = !strcmp(what, "apply") && argc == 4, look = !strcmp(what, "look");
     int icon = apply ? atoi(argv[2]) : STOCK_ICON, album = apply && atoi(argv[3]) == 1;
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (!strcmp(what, "navi")) return navi(argc == 3 ? argv[2] : "");
     if ((!apply && !look && strcmp(what, "revert")) || icon < 0 || icon > ICONS) return say(2, "none", "用法不对");
 
     pid_t pid = find_server();
     if (!pid) return say(2, "none", "找不到仪表服务");
-    uint32_t library = mapped_at(pid);
+    uint32_t library = mapped_at(pid, LIBRARY);
     if (!library) return say(2, "none", "看不到仪表服务的内存布局");
     library -= BASE;
     char path[64];

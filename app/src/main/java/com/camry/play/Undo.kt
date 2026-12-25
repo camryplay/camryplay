@@ -54,6 +54,8 @@ class Undo(private val store: SharedPreferences, private val boot: String) {
         const val PARTED = "parted"
         /** 投屏时改了仪表服务的内存，还没改回去。由 [Meter] 自己还原：[pending] 别处也在用，投屏中途会误伤。 */
         const val METER = "meter"
+        /** 投屏时拦了车机地图发往仪表的导航（改的是原厂地图服务的内存），还没改回去。也由 [Meter] 自己还原。 */
+        const val NAVI = "navi"
         private const val BOOT = "_boot"
         private var shared: Undo? = null
 

@@ -8,11 +8,14 @@ import java.io.File
 import java.io.IOException
 
 /**
- * 投屏时仪表媒体页的名字、图标、专辑。
+ * 投屏时改原厂程序的内存，让仪表照我们的显示。两件事各有开关，互不相干，下面先说媒体页，再说导航。
  *
  * 仪表服务把名字和图标写死成爱趣听的，也不显示专辑，类库改不了，只能改它的内存（`meter.c`）。
  * 设置里默认关，关着就什么都不动。打开后投屏开始时改，结束时改回去。改之前在 [Undo] 里记一笔：app 半路没了，下次启动先改回去。
  * 只动内存，仪表服务或车机重启就回到原样。
+ *
+ * 导航：高德和腾讯地图都经过原厂的 ThirdPartyService 写仪表和 HUD，会盖掉手机的。「屏蔽车机导航」打开后，
+ * 投屏时在它的进程里拦下，规矩和上面一样。我们自己直接发给仪表服务，不经过它。原厂的指南针走同一条路，也会停。
  *
  * 命令在自己的短线程上跑，一条一条来，每次都看现在要不要，所以连着断开又连上也不会乱。
  */
@@ -41,6 +44,7 @@ internal object Meter {
     /** 投屏中途拨了开关：马上生效。 */
     private val changed: (Pref) -> Unit = {
         if (casting && (it === Prefs.METER_NAME || it === Prefs.METER_ICON || it === Prefs.METER_TRACK)) sync { Cast.trackAgain() }
+        if (casting && it === Prefs.PHONE_NAVI) sync {}
     }
 
     /** app 启动时在主线程调一次。 */
@@ -66,6 +70,7 @@ internal object Meter {
 
     private fun sync(done: (String?) -> Unit) {
         Thread({
+            navi()
             val problem = settle()
             main.post { done(problem) }
         }, "meter").start()
@@ -91,6 +96,23 @@ internal object Meter {
         if (why == null) Logs.core(if (want) "仪表媒体页改成了 CarPlay" else "仪表媒体页改回了原样")
         else Logs.warn("仪表媒体页没${if (want) "改成" else "改回去"}：$why")
         return why
+    }
+
+    /** 让车机地图的导航该拦就拦、该放就放。 */
+    @Synchronized
+    private fun navi() {
+        val undo = Undo.of(app)
+        val want = casting && Prefs.on(Prefs.PHONE_NAVI)
+        val noted = undo.noted(Undo.NAVI) >= 0
+        if (!want && !noted) return
+        if (!noted && !undo.note(Undo.NAVI, 1)) return Logs.warn("车机导航没拦：记不下要还原的东西")
+        val line = run(if (want) "navi on" else "navi off")
+        val ok = line.startsWith("ok ")
+        if (ok && !want || line.startsWith("none ")) undo.done(Undo.NAVI)
+        if (!ok) return Logs.warn("车机导航没${if (want) "拦下" else "放开"}：${line.substringAfter(' ')}")
+        Logs.core(if (want) "车机导航已屏蔽" else "车机导航已恢复")
+        // 拦之前车机地图写上去的还留在仪表上
+        if (want) Car.sendNavi()
     }
 
     /** 跑一次小程序，返回它的最后一行。root 通道只带得回成没成功，所以那一行写在运行目录里。 */

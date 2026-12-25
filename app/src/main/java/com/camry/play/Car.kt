@@ -101,7 +101,7 @@ object Car : HudFeed.Out {
             val first = heading.dir < 0
             if (!heading.fix(l, speed)) return
             if (first) Logs.core("指南针：拿到方向 ${heading.dir.toInt()} 度（${if (l.hasBearing()) "GPS 给的" else "按两点位置算的"}）")
-            sendHeading()
+            sendNavi()
         }
 
         @Deprecated("系统老接口")
@@ -133,7 +133,7 @@ object Car : HudFeed.Out {
         }
 
         override fun gyro(rate: Float, ms: Int) {
-            if (following && heading.gyro(rate, ms, speed)) sendHeading()
+            if (following && heading.gyro(rate, ms, speed)) sendNavi()
         }
 
         override fun speed(kmh: Int) {
@@ -366,8 +366,8 @@ object Car : HudFeed.Out {
         if (sent) clearTurn(::turnResult)
     }
 
-    /** 方向变了：有箭头就连箭头一起重发，没有就只发方向。 */
-    private fun sendHeading() {
+    /** 把现在该有的重发一遍：有箭头就连箭头带方向，没有就只发方向，仪表上别人留下的箭头会清掉。 */
+    fun sendNavi() {
         val m = shownTurn
         if (m >= 0) sendTurn(m, shownDistance, shownRoad, ::turnResult) else clearTurn(::turnResult)
     }
