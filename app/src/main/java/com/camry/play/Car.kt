@@ -99,7 +99,10 @@ object Car : HudFeed.Out {
         override fun onLocationChanged(l: Location) {
             if (!following) return            // 退订之前已经排上队的
             val first = heading.dir < 0
-            if (!heading.fix(l, speed)) return
+            val scale = heading.scale
+            val moved = heading.fix(l, speed)
+            if (heading.scale != scale) Logs.core("指南针：转弯比例校到 ${heading.scale}")
+            if (!moved) return
             if (first) Logs.core("指南针：拿到方向 ${heading.dir.toInt()} 度（${if (l.hasBearing()) "GPS 给的" else "按两点位置算的"}）")
             sendNavi()
         }

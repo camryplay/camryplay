@@ -87,9 +87,47 @@ class HeadingTest {
         assertFalse(h.gyro(-20f, 100, 0))
         assertEquals(93f, h.dir, 0.1f)
         for (i in 1..50) h.gyro(-20f, 100, 10)
-        assertEquals(353f, h.dir, 0.1f)
+        assertEquals(453f - 100f * h.scale, h.dir, 0.1f)
         h.reset()
         assertTrue("重新开始时头一次定位就算数", h.fix(at(20, bearing = 45f), 40))
+    }
+
+    /** 从 [from] 开始用 4.5 秒转 [by] 度，陀螺仪只报 [part]；转完走直 3 秒。返回刚转完时指针差几度。 */
+    private fun Heading.turn(sec: Int, from: Float, by: Float, part: Float, speed: Int = 40): Float {
+        for (i in 1..45) {
+            gyro(by / 4.5f * part, 100, speed)
+            if (i % 10 == 0) fix(at(sec + i / 10, bearing = (from + by * (i - 10) / 45f + 360f) % 360f), speed)
+        }
+        val to = (from + by + 360f) % 360f
+        val off = Math.abs(dir - to).let { minOf(it, 360f - it) }
+        for (i in 5..8) fix(at(sec + i, bearing = to), speed)
+        assertEquals(to, dir, 0.1f)
+        return off
+    }
+
+    @Test
+    fun learnsHowMuchTheGyroUnderReports() {
+        val h = Heading()
+        h.fix(at(1, bearing = 0f), 40)
+        assertEquals("还没学", 13.5f, h.turn(10, 0f, 90f, 0.85f), 0.1f)
+        assertTrue(h.turn(20, 90f, -90f, 0.85f) < 7f)
+        assertTrue(h.turn(30, 0f, -90f, 0.85f) < 4f)
+        assertTrue("掉头也一样", h.turn(40, 270f, -180f, 0.85f) < 4f)
+        assertEquals(1 / 0.85f, h.scale, 0.02f)
+        // 下次导航接着用
+        val was = h.scale
+        h.reset()
+        assertEquals(was, h.scale)
+        // 小弯、开得慢、差得离谱的都不学
+        h.fix(at(60, bearing = 0f), 40)
+        h.turn(70, 0f, 30f, 0.5f)
+        assertEquals(was, h.scale)
+        h.turn(80, 30f, 90f, 0.7f, speed = 10)
+        assertEquals(was, h.scale)
+        h.reset()
+        h.fix(at(90, bearing = 0f), 40)
+        h.turn(100, 0f, 90f, 0.4f)
+        assertEquals(was, h.scale)
     }
 
     @Test
