@@ -53,7 +53,9 @@ class ShareTest {
         val core = get("/log?core")
         assertTrue(core.contains("filename=\"camryplay-core.txt\""))
         assertTrue(core.contains("测试用的一行核心日志") && !core.contains("测试用的一行详细日志"))
-        val all = get("/log")
+        val fresh = get("/log?core&t=1766700000000")                 // 网页下载时带着防缓存的时间
+        assertTrue(fresh.contains("filename=\"camryplay-core.txt\"") && !fresh.contains("测试用的一行详细日志"))
+        val all = get("/log?t=1766700000000")
         assertTrue(all.contains("测试用的一行核心日志") && all.contains("测试用的一行详细日志"))
     }
 

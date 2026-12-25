@@ -35,14 +35,14 @@
 <div class="mu c" id="err">长按图片保存</div>
 
 <div class="cap mu" style="padding-bottom: 8px"><span>日志</span><span></span></div>
-<div class="row"><span><b>核心</b><span class="mu" id="core"></span></span><a class="dl" href="/log?core">下载</a></div>
-<div class="row"><span><b>全部</b><span class="mu" id="all"></span></span><a class="dl" href="/log">下载</a></div>
+<div class="row"><span><b>核心</b><span class="mu" id="core"></span></span><a class="dl" href="/log?core" data-q="/log?core&t=">下载</a></div>
+<div class="row"><span><b>全部</b><span class="mu" id="all"></span></span><a class="dl" href="/log" data-q="/log?t=">下载</a></div>
 <div class="mu c" style="border-top: 1px solid var(--ln); padding-top: 16px">仅调试模式可用</div>
 
 <script>
   var $ = function (id) { return document.getElementById(id); };
   function status() {
-    fetch('/status').then(function (r) { return r.json(); }).then(function (s) {
+    fetch('/status?' + Date.now()).then(function (r) { return r.json(); }).then(function (s) {
       $('state').textContent = s.state + ' · 版本 ' + s.version;
       $('core').textContent = s.core + ' 行';
       $('all').textContent = s.all + ' 行';
@@ -59,6 +59,10 @@
       $('err').textContent = '长按图片保存';
     }).catch(function (e) { $('err').textContent = '截图失败：' + e.message; });
   };
+  // 每次下载换一个地址，免得手机拿缓存里的旧日志
+  document.querySelectorAll('a.dl').forEach(function (a) {
+    a.onclick = function () { a.href = a.dataset.q + Date.now(); };
+  });
   status();
 </script>
 </body>

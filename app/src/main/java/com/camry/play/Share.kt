@@ -80,7 +80,7 @@ object Share {
             "/" -> send(out, "200 OK", "text/html; charset=utf-8", page)
             "/status" -> send(out, "200 OK", "application/json", status().toByteArray())
             "/log" -> {
-                val coreOnly = path.endsWith("?core")
+                val coreOnly = path.substringAfter('?', "").startsWith("core")   // 后面还跟着防缓存的时间
                 head(out, "200 OK", "text/plain; charset=utf-8", -1, if (coreOnly) "camryplay-core.txt" else "camryplay-all.txt")
                 Logs.dump(out, coreOnly)
             }

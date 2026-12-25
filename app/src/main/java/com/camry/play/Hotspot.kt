@@ -33,7 +33,7 @@ class Lease(val ip: String, val mac: String, val host: String)
  * 要 root 的命令都是下面写死的常量。热点名和密码只进 app 自己目录里的配置文件，不进命令。
  */
 object Hotspot {
-    /** 车机在热点上的地址。手机端网页的二维码按它生成，改了要重新生成。 */
+    /** 车机在热点上的地址。 */
     const val ADDRESS = "192.168.50.1"
     const val FIRST = "192.168.50.2"
     const val POOL = 8
@@ -151,6 +151,13 @@ object Hotspot {
     /** 有没有设备正连着热点：有就成功。没有的话 assoclist 什么都不输出。 */
     internal const val OCCUPIED = "/system/bin/wl -i $IFACE assoclist | grep -q ."
 
+    /** 有手机入网，或者热点起来、停了时调一次，哪条线程都可能。导出页开着时用。 */
+    @Volatile
+    var onChange: Runnable? = null
+
+    /** 现在有没有手机连着热点。要等 root 通道，不在主线程调。 */
+    fun occupied() = up && chip(OCCUPIED) == null
+
     /** 起 DHCP，它退出以后接着收拾。整段放到后台，root 通道马上返回。 */
     internal const val SERVE = "cd $RUN || exit 1; cat $BOOT > session; ( $DHCP $IFACE $ADDRESS $FIRST $POOL $LEASE_SECONDS dhcp.sock; $DOWN; " +
         "rm -f session ) > /dev/null 2>&1 &"
@@ -223,6 +230,7 @@ object Hotspot {
                 Logs.warn(if (gone) "系统重开了 Wi-Fi，热点跟着重起" else "手机进不来，热点重起一遍")
                 link?.close()   // DHCP 程序随之退出，那段 root 脚本把剩下的收掉
                 Share.sync(app)
+                onChange?.run()
             }
             stale = false
             if (now == WifiManager.WIFI_STATE_ENABLED) {
@@ -321,7 +329,7 @@ object Hotspot {
     /** 芯片现在停着扫描。只在 hotspot 线程上用。 */
     private var quiet = false
 
-    /** 停和放开扫描的命令从这里发。测试里换成假的。 */
+    /** 停和放开扫描、看有没有手机的命令从这里发。测试里换成假的。 */
     internal var chip: (String) -> String? = Root::run
 
     private val onSession = Runnable {
@@ -403,6 +411,7 @@ object Hotspot {
             link = DhcpLink(socket, {
                 Logs.core("手机已入网：${it.ip} ${it.host}")
                 Bluetooth.entered()
+                onChange?.run()
             }, ::dhcpGone).also { it.open() }
             // 从这里起一两秒就好：蓝牙那边不用等，先去连手机、过鉴权
             started = true
@@ -432,6 +441,7 @@ object Hotspot {
             Logs.core("热点已起来：${ssid()}，$where，用了 ${SystemClock.uptimeMillis() - t} 毫秒")
             Bluetooth.proceed()
             Share.sync(app)
+            onChange?.run()
         } else {
             state = "-$why"
             dhcpState = "-热点没起来"

@@ -15,6 +15,7 @@ import com.camry.play.carplay.Identity
 import com.camry.play.carplay.Info
 import com.camry.play.ui.Theme
 import com.camry.play.ui.Timeline
+import com.camry.play.ui.exportSheet
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,6 +59,42 @@ class ScreensTest {
         dir.mkdirs()
         FileOutputStream(File(dir, "$name.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         controller.pause().stop().destroy()
+    }
+
+    /** 导出页：手机没连热点时给 Wi-Fi 的码，一入网自己换成下载页的；关掉以后不再收通知。 */
+    @Test
+    fun exportSheetSwitchesToTheAddressOnceThePhoneJoins() {
+        val up = Hotspot::class.java.getDeclaredField("up").apply { isAccessible = true }
+        val chip = Hotspot.chip
+        var inside = false
+        Hotspot.chip = { if (it == Hotspot.OCCUPIED && inside) null else "没有" }
+        try {
+            up.setBoolean(null, true)
+            val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+            fun shows(text: String): Boolean {
+                val out = ArrayList<View>()
+                a.window.decorView.findViewsWithText(out, text, View.FIND_VIEWS_WITH_TEXT)
+                return out.isNotEmpty()
+            }
+            fun until(text: String): Boolean {
+                for (k in 0 until 100) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    if (shows(text)) return true
+                    Thread.sleep(20)
+                }
+                return false
+            }
+            a.openOverlay(::exportSheet)
+            assertTrue(until("先连车机 Wi-Fi") && shows(Hotspot.ssid()))
+            inside = true
+            Hotspot.onChange!!.run()
+            assertTrue(until("192.168.50.1:8989") && !shows("先连车机 Wi-Fi"))
+            a.closeOverlay()
+            assertEquals(null, Hotspot.onChange)
+        } finally {
+            up.setBoolean(null, false)
+            Hotspot.chip = chip
+        }
     }
 
     /** 日志页：看着「核心」时，只进「全部」的日志不让列表重画；核心有新的才重画，很长的行只排前面一段。 */

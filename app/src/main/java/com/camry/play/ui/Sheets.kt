@@ -13,6 +13,7 @@ import android.view.View
 import android.widget.FrameLayout
 import com.camry.play.Bluetooth
 import com.camry.play.Cast
+import com.camry.play.Hotspot
 import com.camry.play.Link
 import com.camry.play.Logs
 import com.camry.play.MainActivity
@@ -20,6 +21,7 @@ import com.camry.play.Phone
 import com.camry.play.Prefs
 import com.camry.play.R
 import com.camry.play.Session
+import com.camry.play.Share
 import com.camry.play.ThreeFinger
 import com.camry.play.Video
 import com.camry.play.carplay.TouchReport
@@ -121,40 +123,46 @@ fun pairSheet(a: MainActivity): View {
 
 // ---------------------------------------------------------------- 日志 · 发到手机
 
-/** 手机连着车机热点时打开的地址。热点地址是我们自己定死的。 */
-const val SHARE_URL = "192.168.50.1:8989"
+/** 手机连着车机热点时打开的地址。 */
+const val SHARE_URL = "${Hotspot.ADDRESS}:${Share.PORT}"
 
-/** "http://192.168.50.1:8989" 的二维码，25×25，一行一个数，高位在左。地址变了要重新生成。 */
-private val QR = intArrayOf(
-    0x1FDC57F, 0x105C041, 0x1753B5D, 0x1742C5D, 0x175F05D, 0x1048041, 0x1FD557F, 0xE900, 0x13FC297, 0x1F00B9E, 0xDF3EF9,
-    0x160629F, 0x12675C1, 0x19A8232, 0x19C3B8F, 0x11A2515, 0x14F1DF6, 0x1FF12, 0x1FD7D59, 0x1051911, 0x175D3F8, 0x175186B,
-    0x174A417, 0x104F2F7, 0x1FD0749,
-)
-
+/** 二维码。[text] 换了就重画。 */
 private class QrView(ctx: Context) : View(ctx) {
     private val paint = Paint()
+    private var dots = emptyArray<BooleanArray>()
+    var text = ""
+        set(v) {
+            if (v == field) return
+            field = v
+            dots = qr(v)
+            invalidate()
+        }
 
     override fun onDraw(c: Canvas) {
         c.drawColor(Color.WHITE)
         paint.color = 0xFF111111.toInt()
-        val n = QR.size
         val pad = width / 19f
-        val cell = (width - 2 * pad) / n
-        for (r in 0 until n) for (k in 0 until n) {
-            if (QR[r] shr (n - 1 - k) and 1 != 0) c.drawRect(pad + k * cell, pad + r * cell, pad + (k + 1) * cell, pad + (r + 1) * cell, paint)
+        val cell = (width - 2 * pad) / QR_SIZE
+        for (r in dots.indices) for (k in dots.indices) {
+            if (dots[r][k]) c.drawRect(pad + k * cell, pad + r * cell, pad + (k + 1) * cell, pad + (r + 1) * cell, paint)
         }
     }
 }
 
+/** 手机没连热点时先给 Wi-Fi 的二维码，连上了自己换成下载页的。无线投屏时手机本来就连着，直接是下载页。 */
 fun exportSheet(a: MainActivity): View {
     val c = Theme.c
     val left = a.col(12, Gravity.CENTER_HORIZONTAL)
-    left.add(QrView(a), 249, 249)
-    left.add(a.label(SHARE_URL, 20).apply { typeface = Typeface.MONOSPACE })
+    val code = QrView(a)
+    val under = a.label("", 20).apply { typeface = Typeface.MONOSPACE }
+    left.add(code, 249, 249)
+    left.add(under)
 
     val right = a.col()
-    right.add(a.label("发到手机", 34, weight = 500))
-    right.add(a.label("手机连着车机热点时扫码，或打开左侧地址", 20, c.mu), mt = 8, mb = 22)
+    val title = a.label("发到手机", 34, weight = 500)
+    val hint = a.label("", 20, c.mu)
+    right.add(title)
+    right.add(hint, mt = 8, mb = 22)
     for ((icon, text) in arrayOf(R.drawable.ic_export to "下载日志", R.drawable.ic_camera to "截取车机画面")) {
         right.line()
         val r = a.row(14)
@@ -163,7 +171,24 @@ fun exportSheet(a: MainActivity): View {
         right.add(r, MATCH, 62)
     }
     right.space()
-    right.add(if (com.camry.play.Share.running) a.label("仅调试模式可用", 20, c.mu) else a.label("热点还没有起来，现在打不开", 20, c.warn))
+    val state = a.label("", 20, c.mu)
+    right.add(state)
+
+    fun show(joined: Boolean) {
+        code.text = if (joined) "http://$SHARE_URL" else "WIFI:T:WPA;S:${Hotspot.ssid()};P:${Hotspot.passphrase()};;"
+        under.text = if (joined) SHARE_URL else Hotspot.ssid()
+        title.text = if (joined) "发到手机" else "先连车机 Wi-Fi"
+        hint.text = if (joined) "用手机相机扫码，或打开左侧地址" else "用手机相机扫码加入，连上后这里会换成下载码"
+        state.text = if (Share.running) "仅调试模式可用" else "热点还没有起来，现在打不开"
+        state.setTextColor(if (Share.running) c.mu else c.warn)
+    }
+    // 看手机在不在热点上要走 root 通道，不在主线程做
+    val look = Runnable {
+        Thread({
+            val joined = Hotspot.occupied()
+            code.post { show(joined) }
+        }, "export-look").start()
+    }
 
     val top = a.row(40, Gravity.FILL_VERTICAL)
     top.add(left)
@@ -182,6 +207,12 @@ fun exportSheet(a: MainActivity): View {
     foot.add(note, 0, WRAP, 1f)
     foot.add(a.btn("完成", 0, Btn.PRI) { a.closeOverlay() }, WRAP, 64).setPadding(a.dp(48), 0, a.dp(48), 0)
     body.add(foot, MATCH, WRAP, mt = 28)
+    // 无线投着屏的手机一定在热点上，不用等查完再换
+    show(Session.state == Session.CONNECTED)
+    body.whileAttached({
+        Hotspot.onChange = look
+        look.run()
+    }, { Hotspot.onChange = null })
     return a.modal(800, body)
 }
 
