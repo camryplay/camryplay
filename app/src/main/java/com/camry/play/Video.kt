@@ -18,6 +18,14 @@ object Video {
     /** 界面退到后台时，主线程最多等解码器这么久（毫秒）。 */
     private const val STOP_MS = 300L
 
+    /**
+     * 界面从后台回来，新解码器还没放出第一张画面时，每隔这么久（毫秒）再要一个关键帧，最多 [ASKS] 次。
+     * iPhone 的解码参数写着最多留 4 帧，车机的硬解就真要再收到 4 帧才放第一张；手机画面静止时没有后续的帧，
+     * 不补的话会一直黑着，点一下才亮（2026-12-25 台架实测）。
+     */
+    private const val ASK_MS = 150L
+    private const val ASKS = 20
+
     interface Host {
         /** 需要手机重发一个关键帧。 */
         fun needKeyFrame()
@@ -93,6 +101,7 @@ object Video {
 
     /** 建解码器，然后一直把解出来的帧放到屏幕上，直到解码器被释放。 */
     private fun run(s: Surface) {
+        val began = SystemClock.uptimeMillis()
         val c: MediaCodec
         try {
             c = MediaCodec.createDecoderByType("video/avc")
@@ -110,20 +119,30 @@ object Video {
             codec = c
         }
         // 会话已经在跑（界面从后台回来）：要一个关键帧才能接上
-        if (sets != null) host?.needKeyFrame()
+        val back = sets != null
+        if (back) host?.needKeyFrame()
 
         val info = MediaCodec.BufferInfo()
         var failure: IllegalStateException? = null
         var drawing = false
         var frames = 0
+        var asks = 0
         try {
             while (true) {
                 drawing = false
-                val i = c.dequeueOutputBuffer(info, -1)
-                if (i < 0) continue
+                val waiting = back && frames == 0 && asks < ASKS
+                val i = c.dequeueOutputBuffer(info, if (waiting) ASK_MS * 1000 else -1)
+                if (i < 0) {
+                    if (waiting && i == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        asks++
+                        host?.needKeyFrame()
+                    }
+                    continue
+                }
                 drawing = true
                 c.releaseOutputBuffer(i, true)
                 frames++
+                if (back && frames == 1) host?.log("切回后 ${SystemClock.uptimeMillis() - began} 毫秒出画面，补要了 $asks 次关键帧")
                 if (!first) {
                     first = true
                     host?.onFirstFrame(true)
