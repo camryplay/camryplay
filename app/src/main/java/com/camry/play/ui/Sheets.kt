@@ -302,7 +302,7 @@ fun quickSheet(a: MainActivity): View {
     item(r, "界面大小", a.choice(Prefs.UI_SIZE, SIZES, 80), true)
     item(r, "方向盘切歌", a.toggle(Prefs.WHEEL), false)
     item(l, "HUD 全程常驻", a.toggle(Prefs.HUD_ALWAYS), false)
-    item(r, "帧率", a.choice(Prefs.FPS, arrayOf("30", "60"), 80), false)
+    item(r, "播报降音", a.toggle(Prefs.DUCK), false)
     cols.add(l, 0, WRAP, 1f)
     cols.add(r, 0, WRAP, 1f)
     sheet.add(cols, MATCH, WRAP)

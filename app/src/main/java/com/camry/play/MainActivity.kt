@@ -80,7 +80,7 @@ class MainActivity : Activity() {
             Prefs.TOP_BAR, Prefs.BOTTOM_BAR -> applyBars()
             Prefs.STAY_CUT -> Bluetooth.recut()
             Prefs.AUTO_START -> Boot.sync(this)
-            Prefs.DUCK -> Car.writeDuck { if (page == MEDIA_PAGE) show(page) }
+            Prefs.DUCK -> Car.writeDuck { duckChanged() }
             Prefs.NO_SPEECH -> Stock.SPEECH.sync(this) { if (page == MEDIA_PAGE) show(page) }
             Prefs.NO_FLOW -> Stock.FLOW.sync(this) { if (page == MEDIA_PAGE) show(page) }
             Prefs.DEBUG -> {
@@ -123,7 +123,14 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         Video.front = true
-        Car.readDuck { if (page == MEDIA_PAGE) show(page) }   // 用户可能刚在原厂的声音设置里改过
+        Car.readDuck { duckChanged() }   // 用户可能刚在原厂的声音设置里改过
+    }
+
+    /** 「播报降音」照车机的实际情况变了：媒体页和快捷面板上都有这个开关，重画正开着的。 */
+    private fun duckChanged() {
+        if (page == MEDIA_PAGE) show(page)
+        val make = overlayMaker
+        if (make != null) openOverlay(make)
     }
 
     override fun onPause() {
