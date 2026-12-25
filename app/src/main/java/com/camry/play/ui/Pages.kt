@@ -35,7 +35,7 @@ fun connectPage(a: MainActivity): Page {
     body.add(Timeline(a), MATCH, WRAP, mt = 44)
     val extra = body.add(FrameLayout(a), MATCH, WRAP)
     body.space()
-    // 底部这一排只用右端：屏幕底部中间是车机底栏的拉手，下面不放按钮。
+    // 底部这一排按钮只用右端：屏幕底部中间是车机底栏的拉手，下面不放按钮。左端是版本号。
     val bottom = body.add(a.row(12, Gravity.END or Gravity.CENTER_VERTICAL), MATCH, 68)
 
     var armed = false
@@ -58,6 +58,8 @@ fun connectPage(a: MainActivity): Page {
         title.text = TITLES[s.state]
         extra.removeAllViews()
         bottom.removeAllViews()
+        bottom.add(a.label("CamryPlay ${BuildConfig.VERSION_NAME}", 20, c.mu))
+        bottom.space()
         rNote.visibility = View.GONE
         right.visibility = View.VISIBLE
         body.removeCallbacks(tick)
