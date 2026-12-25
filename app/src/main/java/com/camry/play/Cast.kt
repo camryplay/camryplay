@@ -448,7 +448,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             // 歌名里是歌词：换回真正的歌名、歌手、专辑。开着「仪表歌词」就第一行留着歌词，
             // 没有专辑时第三行放歌名；仪表没开第三行就照手机给的（歌词、歌名），不然看不到歌名
             val words = sings && Prefs.on(Prefs.METER_LYRICS)
-            val raw = !sings || words && !(Prefs.on(Prefs.METER_NAME) && Prefs.on(Prefs.METER_ALBUM))
+            val raw = !sings || words && !Prefs.on(Prefs.METER_NAME)
             val first = if (raw || words) title else lyrics.song
             val second = if (raw) artist else lyrics.artist
             val third = if (raw) album else if (words) lyrics.album.ifEmpty { lyrics.song } else lyrics.album

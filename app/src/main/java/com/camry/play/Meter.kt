@@ -40,7 +40,7 @@ internal object Meter {
 
     /** 投屏中途拨了开关：马上生效。 */
     private val changed: (Pref) -> Unit = {
-        if (casting && (it === Prefs.METER_NAME || it === Prefs.METER_ALBUM || it === Prefs.METER_ICON || it === Prefs.METER_TRACK)) sync { Cast.trackAgain() }
+        if (casting && (it === Prefs.METER_NAME || it === Prefs.METER_ICON || it === Prefs.METER_TRACK)) sync { Cast.trackAgain() }
     }
 
     /** app 启动时在主线程调一次。 */
@@ -79,7 +79,7 @@ internal object Meter {
         val noted = undo.noted(Undo.METER) >= 0
         if (!want && !noted) return null
         if (want && !noted && !undo.note(Undo.METER, 1)) return "记不下要还原的东西"
-        val line = run(if (want) "apply ${(if (trial >= 0) trial else Prefs[Prefs.METER_ICON]).coerceIn(0, ICONS)} ${if (Prefs.on(Prefs.METER_ALBUM)) 1 else 0}" else "revert")
+        val line = run(if (want) "apply ${(if (trial >= 0) trial else Prefs[Prefs.METER_ICON]).coerceIn(0, ICONS)} 1" else "revert")
         val ok = line.startsWith("ok ")
         // 不认识的仪表服务：什么都没动过，不用还原
         if (ok && !want || line.startsWith("none ")) undo.done(Undo.METER)

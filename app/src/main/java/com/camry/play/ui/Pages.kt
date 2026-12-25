@@ -176,15 +176,14 @@ private val BANDS = arrayOf("40 以下", "40 – 80", "80 – 120", "120 以上"
 fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
     val h = 72
     setting("仪表曲目", "歌名和歌手显示到仪表", a.toggle(Prefs.METER_TRACK), true, h)
-    setting("仪表音源名", "投屏时显示 CarPlay，断开后还原", a.toggle(Prefs.METER_NAME), h = h)
+    setting("仪表音源名", "投屏时显示 CarPlay，第三行显示专辑，断开后还原", a.toggle(Prefs.METER_NAME), h = h)
     setting("仪表图标", "仪表自带的 0 到 ${Meter.ICONS} 号，要先打开仪表音源名",
         Stepper(a, Prefs[Prefs.METER_ICON], "", 0, Meter.ICONS, 1) { Prefs[Prefs.METER_ICON] = it }, h = h)
-    setting("仪表专辑", "第三行显示专辑，打开仪表音源名后才有效果", a.toggle(Prefs.METER_ALBUM), h = h)
     setting("仪表歌词", "音乐软件开着车载歌词时显示歌词，关着只显示歌名", a.toggle(Prefs.METER_LYRICS), h = h)
+    setting("播报降音", "播报时车机压低音乐，关着是直混；和原厂「导航混音」是同一项", a.toggle(Prefs.DUCK), h = h)
     setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL), h = h)
     setting("双击暂停", "连按两下上一首，暂停或继续；单击上一首会慢 0.4 秒", a.toggle(Prefs.DOUBLE_PAUSE), h = h)
     setting("语音键", "方向盘语音键唤起的助手", a.choice(Prefs.VOICE_KEY, arrayOf("Siri", "车机语音")), h = h)
-    setting("播报降音", "播报时车机压低音乐，关着是直混；和原厂「导航混音」是同一项", a.toggle(Prefs.DUCK), h = h)
     setting("禁用腾讯语音", "省处理器，车机语音不能用；卸载本应用前先关掉", a.toggle(Prefs.NO_SPEECH), h = h)
     setting("禁用爱趣听", "省处理器，车机自带音乐不能用；卸载本应用前先关掉", a.toggle(Prefs.NO_FLOW), h = h)
 })

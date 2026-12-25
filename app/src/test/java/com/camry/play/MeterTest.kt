@@ -28,7 +28,7 @@ class MeterTest {
     @Before
     fun setUp() {
         Prefs.init(app)
-        for (p in arrayOf(Prefs.METER_NAME, Prefs.METER_ALBUM, Prefs.METER_ICON, Prefs.METER_TRACK)) Prefs[p] = p.def
+        for (p in arrayOf(Prefs.METER_NAME, Prefs.METER_ICON, Prefs.METER_TRACK)) Prefs[p] = p.def
         Undo.of(app).done(Undo.METER)
         Meter.root = {
             ran.add(it.substringAfter("libmeter.so ").substringBefore(" >"))
@@ -81,15 +81,13 @@ class MeterTest {
         cast(true)
         assertEquals(listOf("apply 12 1"), ran)
         assertEquals('+', Meter.state[0])
-        go { Prefs[Prefs.METER_ALBUM] = 0 }
-        assertEquals("apply 12 0", ran.last())
         go { Prefs[Prefs.METER_ICON] = 5 }
-        assertEquals("选了别的图标马上换", "apply 5 0", ran.last())
+        assertEquals("选了别的图标马上换", "apply 5 1", ran.last())
         cast(false)
         assertEquals("revert", ran.last())
         assertEquals(-1, noted)
         cast(false)
-        assertEquals(4, ran.size)
+        assertEquals(3, ran.size)
     }
 
     @Test
