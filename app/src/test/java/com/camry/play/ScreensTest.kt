@@ -16,6 +16,7 @@ import com.camry.play.carplay.Info
 import com.camry.play.ui.Theme
 import com.camry.play.ui.Timeline
 import com.camry.play.ui.exportSheet
+import com.camry.play.ui.sizeChoice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -301,6 +302,21 @@ class ScreensTest {
         assertEquals("方向盘切歌关着：不等", listOf("上一首"), sent())
         Prefs[Prefs.WHEEL] = 1
         Prefs[Prefs.DOUBLE_PAUSE] = 0
+    }
+
+    /** 界面大小三档：以前选过的大小不变，只是名字变了；去掉的最小一档（0）算「小」。 */
+    @Test
+    fun sizeKeepsWhatWasChosen() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        assertEquals("默认是中", 1, a.sizeChoice().sel)
+        for ((saved, sel) in listOf(0 to 0, 1 to 0, 2 to 1, 3 to 2)) {
+            Prefs[Prefs.UI_SIZE] = saved
+            assertEquals(sel, a.sizeChoice().sel)
+        }
+        val s = a.sizeChoice()
+        assertEquals(3, s.childCount)
+        s.getChildAt(1).performClick()
+        assertEquals(2, Prefs[Prefs.UI_SIZE])
     }
 
     /** 不滑就该放得下的页（「导航」「媒体」「基础」要滑，见 [tallPageScrollsToTheEnd]）：显示着顶栏（车机上 71 像素）时最后一行也要整行看得见。 */

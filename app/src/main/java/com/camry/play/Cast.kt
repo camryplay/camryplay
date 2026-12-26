@@ -35,8 +35,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 两下上一首隔多久以内算双击。实车日志里有意快按，多数隔 0.2–0.3 秒。 */
     private const val DOUBLE_MS = 400L
 
-    /** 界面大小四档（小、中、大、超大）报给手机的屏幕物理宽度，毫米。报得越小，手机把界面画得越大。 */
-    private val WIDTH_MM = intArrayOf(350, 300, 250, 200)
+    /** 界面大小三档（小、中、大）报给手机的屏幕物理宽度，毫米。报得越小，手机把界面画得越大。 */
+    private val WIDTH_MM = intArrayOf(300, 250, 200)
 
     private val main = Handler(Looper.getMainLooper())
     private val rng = SecureRandom()
@@ -154,7 +154,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     private fun info() = Info.Config(
         Link.CAR_NAME, "Camry", "Toyota", bluetooth, Video.WIDTH, Video.HEIGHT,
-        WIDTH_MM[Prefs[Prefs.UI_SIZE].coerceIn(0, 3)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota", Opus.ready, Audio.outputRate(),
+        WIDTH_MM[(Prefs[Prefs.UI_SIZE] - 1).coerceIn(0, 2)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota", Opus.ready, Audio.outputRate(),
         dockBottom = Prefs.on(Prefs.DOCK),
     )
 

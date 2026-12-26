@@ -10,7 +10,7 @@ class Pref(val key: String, val def: Int)
 object Prefs {
     val APPEARANCE = Pref("appearance", 0)     // 0 自动（跟车灯） 1 白天 2 黑夜
     val CAR_LOOK = Pref("car_look", 0)         // CarPlay 画面的昼夜，和 [APPEARANCE] 各管各的，取值一样
-    val UI_SIZE = Pref("ui_size", 2)           // 0 小 1 中 2 大 3 超大，重新连接后生效
+    val UI_SIZE = Pref("ui_size", 2)           // 1 小 2 中 3 大，重新连接后生效。以前的 0 更小，去掉了，算「小」
     val FPS = Pref("fps", 1)                   // 0 = 30 帧 1 = 60 帧
     val DOCK = Pref("dock", 0)                 // CarPlay 的程序坞：0 左侧 1 底部，重新连接后生效
     val HUD = Pref("hud", 1)                   // HUD 转向提示
