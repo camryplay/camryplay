@@ -5,6 +5,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -15,6 +17,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 车机平时上电是恢复内存快照，不是重新开机。实测（2026-12-23）上电 1 秒后系统会专门给我们这个包名发一条
  * 「开机完成」；先锋上电时发的 [RESUME] 留作后备，它要排队，晚得多。
  * 开关关着时这个接收器是停用的，系统不会为它起我们的进程。
+ *
+ * 界面要等原厂桌面先出来再打开，不然会被它盖住。桌面在上电 1 秒时就请求回到前面，但原厂的页面管理一次只做一件事，
+ * 要等警告画面摆好才轮到它，实测是我们收到通知后 1.1 秒多一点。我们排在它后面，桌面就在我们下面，我们出了问题也看得到它；
+ * 这时警告画面还挡着。连接不等这个：热点和蓝牙在进程起来时就开始了，见 [App]。
  */
 class Boot : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -23,7 +29,10 @@ class Boot : BroadcastReceiver() {
         if (since() in 0 until SAME_MS) return
         openedAt = System.currentTimeMillis()
         home = false
-        open(context, "车机上电，自动打开（${intent.action?.substringAfterLast('.')}）")
+        val app = context.applicationContext
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!Video.front) open(app, "车机上电，自动打开（${intent.action?.substringAfterLast('.')}）")
+        }, AFTER_HOME_MS)
     }
 
     companion object {
@@ -32,11 +41,14 @@ class Boot : BroadcastReceiver() {
         /** 两条通知隔这么久以内算同一次上电。 */
         private const val SAME_MS = 60_000L
 
-        /** 原厂桌面自己启动：在我们打开后 1.5 秒左右盖上来。过了这段时间桌面再出来，就是用户按的。 */
+        /** 收到上电通知后等这么久再打开界面，让原厂桌面先出来。 */
+        internal const val AFTER_HOME_MS = 1_300L
+
+        /** 桌面万一来得比我们晚，还是会盖上来。过了这段时间桌面再出来，就是用户按的。 */
         private const val HOME_MS = 10_000L
         private const val HOME = "ceam.home/.screens.screen.MM_07_02_01 "
 
-        /** 上电后打开界面的时刻。用钟表时间：恢复快照后开机计时会回到过去，钟表不会。 */
+        /** 收到上电通知的时刻。用钟表时间：恢复快照后开机计时会回到过去，钟表不会。 */
         @Volatile
         private var openedAt = 0L
 
@@ -56,10 +68,10 @@ class Boot : BroadcastReceiver() {
             Thread({ look(app, 600) }, "boot").start()
         }
 
-        /** 只有原厂桌面自己启动才回来。页面切换要一点时间，看三次。上电后弹的 4G 激活页归 [SimPage] 管。 */
+        /** 只有原厂桌面自己启动才回来。马上看一次，页面切换要一点时间，一共看三次。上电后弹的 4G 激活页归 [SimPage] 管。 */
         internal fun look(app: Context, wait: Long) {
             for (i in 0 until 3) {
-                Thread.sleep(wait)
+                if (i > 0) Thread.sleep(wait)
                 if (Video.front || home) return
                 if (showing(HOME)) {
                     home = true

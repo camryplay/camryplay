@@ -17,6 +17,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
 
 /** 开机自启：收到哪些通知打开、不重复抢、跟着开关走。 */
 @RunWith(RobolectricTestRunner::class)
@@ -54,6 +56,7 @@ class BootTest {
     /** 收到这条通知后打开了哪个界面，没打开是 null。 */
     private fun opened(action: String): String? {
         Boot().onReceive(app, Intent(action))
+        ShadowLooper.idleMainLooper(Boot.AFTER_HOME_MS, TimeUnit.MILLISECONDS)
         return shadowOf(app).nextStartedActivity?.component?.className
     }
 
@@ -78,6 +81,22 @@ class BootTest {
         assertNull("别的通知不管", opened("x"))
     }
 
+    /** 先让原厂桌面出来，我们再打开，才不会被它盖住。 */
+    @Test
+    fun opensAfterTheHomePage() {
+        Boot().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+        ShadowLooper.idleMainLooper(Boot.AFTER_HOME_MS - 1, TimeUnit.MILLISECONDS)
+        assertNull("桌面还没出来", shadowOf(app).nextStartedActivity)
+        ShadowLooper.idleMainLooper(1, TimeUnit.MILLISECONDS)
+        assertEquals(MainActivity::class.java.name, shadowOf(app).nextStartedActivity?.component?.className)
+
+        set("openedAt", 0L)
+        Boot().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+        Video.front = true
+        ShadowLooper.idleMainLooper(Boot.AFTER_HOME_MS, TimeUnit.MILLISECONDS)
+        assertNull("用户已经自己打开了", shadowOf(app).nextStartedActivity)
+    }
+
     @Test
     fun comesBackOnceWhenTheHomePageStartsByItself() {
         assertEquals(MainActivity::class.java.name, opened(Intent.ACTION_BOOT_COMPLETED))
@@ -100,11 +119,11 @@ class BootTest {
         Boot.showing = { if (it.endsWith("MM_07_02_01 ")) looked.release(); false }   // 别的测试留下的 flow 线程也会来看，不数它
         opened(Intent.ACTION_BOOT_COMPLETED)
         Boot.left(app)
-        assertTrue(looked.tryAcquire(5, java.util.concurrent.TimeUnit.SECONDS))
-        assertTrue("一共看三次", looked.tryAcquire(2, 5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(looked.tryAcquire(5, TimeUnit.SECONDS))
+        assertTrue("一共看三次", looked.tryAcquire(2, 5, TimeUnit.SECONDS))
         after(11_000)
         Boot.left(app)
-        assertFalse(looked.tryAcquire(900, java.util.concurrent.TimeUnit.MILLISECONDS))
+        assertFalse(looked.tryAcquire(900, TimeUnit.MILLISECONDS))
     }
 
     /** 切到爱趣听后打开了几次界面。[top] 是每次去看时最上面的页面。 */
