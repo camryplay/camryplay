@@ -305,18 +305,6 @@ class BluetoothTest {
         assertEquals(2, dials)
     }
 
-    @Test
-    fun readsTheNameThePhoneSees() {
-        var name = ""
-        Bluetooth.name { name = it }
-        settle()
-        assertEquals("Car MultiMedia", name)
-        die(Daemon(library = false))
-        Bluetooth.name { name = it }
-        settle()
-        assertEquals("", name)
-    }
-
     /** 重新打开 app，手机的蓝牙还没连上车机。 */
     private fun powerOn() {
         Prefs.lastPhone = "02:00:00:00:00:05"

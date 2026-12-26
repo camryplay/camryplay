@@ -11,8 +11,8 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
-import com.camry.play.Bluetooth
 import com.camry.play.Cast
+import com.camry.play.FlowPage
 import com.camry.play.Hotspot
 import com.camry.play.Link
 import com.camry.play.Logs
@@ -67,7 +67,10 @@ fun phonesSheet(a: MainActivity): View {
     }
     body.line()
     val foot = a.row()
-    foot.add(a.btn("配对新手机", R.drawable.ic_plus, Btn.CTL2) { a.openOverlay(::pairSheet) }, WRAP, 64)
+    foot.add(a.btn("配对新手机", R.drawable.ic_plus, Btn.CTL2) {
+        a.closeOverlay()
+        FlowPage.bluetooth()
+    }, WRAP, 64)
     foot.space()
     foot.add(a.btn("完成", 0, Btn.PRI) { a.closeOverlay() }, WRAP, 64).setPadding(a.dp(48), 0, a.dp(48), 0)
     body.add(foot, MATCH, WRAP, mt = 24)
@@ -79,46 +82,6 @@ private fun used(p: Phone): String {
     if (p.lastUsed == 0L) return "已配对"
     val days = (System.currentTimeMillis() - p.lastUsed) / 86400000
     return if (days <= 0) "今天用过" else "$days 天前用过"
-}
-
-// ---------------------------------------------------------------- 配对新手机
-
-fun pairSheet(a: MainActivity): View {
-    val c = Theme.c
-    val body = a.col()
-    body.add(a.label("配对新手机", 34, weight = 500))
-    body.add(a.label("在手机「设置 › 蓝牙」里选择下面的名称", 20, c.mu), mt = 8, mb = 18)
-    body.line()
-    val name = a.row()
-    name.add(a.label("车机名称", 22, c.mu), 0, WRAP, 1f)
-    val value = a.label("", 30, weight = 500)
-    Bluetooth.name { value.text = it.ifEmpty { "读不到，蓝牙还没准备好" } }
-    name.add(value)
-    body.add(name, MATCH, 84)
-    body.line()
-    val code = a.row()
-    code.add(a.col(2).apply {
-        add(a.label("配对码", 22, c.mu))
-        add(a.label("与手机上显示的一致再确认", 20, c.mu))
-    }, 0, WRAP, 1f)
-    val has = Link.pairCode.isNotEmpty()
-    code.add(a.label(if (has) Link.pairCode else "等待手机发起", if (has) 44 else 24, if (has) c.tx else c.mu, 500).apply {
-        if (has) {
-            typeface = Typeface.MONOSPACE
-            letterSpacing = 0.05f
-        }
-    })
-    body.add(code, MATCH, 104)
-    body.line()
-    val foot = a.row()
-    foot.add(a.btn("取消", 0, Btn.CTL2) { a.closeOverlay() }, WRAP, 64).setPadding(a.dp(36), 0, a.dp(36), 0)
-    foot.space()
-    foot.add(a.btn("确认配对", 0, if (has) Btn.PRI else Btn.OFF) {
-        Link.confirmPair()
-        a.closeOverlay()
-    }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
-    body.add(foot, MATCH, WRAP, mt = 24)
-    return a.modal(720, body)
 }
 
 // ---------------------------------------------------------------- 日志 · 发到手机

@@ -5,7 +5,9 @@ import android.os.Binder
 import android.os.Parcel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,9 +25,21 @@ class FlowPageTest {
         var page: String? = "没写过"
         var tail = 0
         val writes = ArrayList<String?>()
+        var went: String? = null
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             data.enforceInterface("jp.pioneer.ceam.carmodeservice.ICarModeStub")
+            if (code == 3) {
+                assertEquals(1, data.readInt())
+                went = data.readString()
+                assertEquals("类型和标志", listOf(1, 0), listOf(data.readInt(), data.readInt()))
+                assertEquals(emptyList<String>(), data.createStringArrayList())
+                assertEquals(listOf(0, 0, -1), listOf(data.readInt(), data.readByte().toInt(), data.readInt()))
+                assertEquals(listOf("", ""), listOf(data.readString(), data.readString()))
+                assertEquals("没有多写", 0, data.dataAvail())
+                reply!!.writeNoException()
+                return true
+            }
             val id = data.readString()
             reply!!.writeNoException()
             if (code == 6) {
@@ -87,6 +101,14 @@ class FlowPageTest {
         assertEquals(5, manager.writes.size)
         page(casting = false, front = true)
         assertEquals("没变就不去写", 5, manager.writes.size)
+    }
+
+    @Test
+    fun opensTheStockBluetoothPage() {
+        assertTrue(FlowPage.go(FlowPage.BLUETOOTH))
+        assertEquals("MM_09_04_01", manager.went)
+        set("manager", null)
+        assertFalse("没连上不出错", FlowPage.go(FlowPage.BLUETOOTH))
     }
 
     @Test

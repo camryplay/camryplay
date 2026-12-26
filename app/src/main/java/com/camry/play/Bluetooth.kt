@@ -109,7 +109,6 @@ internal object Bluetooth : IBinder.DeathRecipient {
 
     // 调用编号。照蓝牙服务实际分发的编号写，挨着的编号里有清空配对、重置蓝牙这类调用，不能凭规律推。
     private const val JOIN = 1
-    private const val NAME = 13                 // 12 是改名、14 是改配对码
     private const val ADDRESS = 16
     private const val HANDSFREE = 27            // 给的是电话连接的编号，不是手机编号，见 [here]
     private const val AUTO_CONNECT = 43         // 车机自己的定时重连：没在跑就开起来，马上试一次
@@ -313,14 +312,6 @@ internal object Bluetooth : IBinder.DeathRecipient {
     private fun address() {
         val a = text(ADDRESS)
         if (a.isNotEmpty()) Cast.bluetooth = a
-    }
-
-    /** 读车机的蓝牙名，也就是手机搜到的那个名字；读不到是空的。结果在主线程上给。哪条线程都能调。 */
-    fun name(done: (String) -> Unit) {
-        bt?.post {
-            val n = text(NAME)
-            main.post { done(n) }
-        }
     }
 
     /** 现在的状态记进详细日志。 */

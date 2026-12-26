@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.camry.play.BuildConfig
 import com.camry.play.Car
+import com.camry.play.FlowPage
 import com.camry.play.Link
 import com.camry.play.MainActivity
 import com.camry.play.Meter
@@ -122,7 +123,7 @@ fun connectPage(a: MainActivity): Page {
 
     val two = a.row(10)
     two.add(a.btn("切换手机", R.drawable.ic_phone) { a.openOverlay(::phonesSheet) }, WRAP, 56)
-    two.add(a.btn("配对新手机", R.drawable.ic_plus) { a.openOverlay(::pairSheet) }, WRAP, 56)
+    two.add(a.btn("配对新手机", R.drawable.ic_plus) { FlowPage.bluetooth() }, WRAP, 56)
     return Page(body, two)
 }
 

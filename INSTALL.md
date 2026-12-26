@@ -199,7 +199,7 @@ adb shell am start -n com.gtmc.app.fengyunyx.b819/com.camry.play.MainActivity
 
 **再配对：**
 
-配对在车机自己的蓝牙设置里做，CamryPlay 里的「配对新手机」目前只能看车机的蓝牙名称，不能确认配对。
+配对在车机自己的蓝牙设置里做。CamryPlay 连接页的「配对新手机」会打开它。
 
 1. 打开车机的 **设置 → 蓝牙**，停在这一页。
 2. 在 iPhone 的「设置 → 蓝牙」里点车机的名称，出厂默认是 `Car MultiMedia`。

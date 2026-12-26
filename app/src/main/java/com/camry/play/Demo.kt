@@ -3,7 +3,6 @@ package com.camry.play
 import android.content.Intent
 import android.os.SystemClock
 import com.camry.play.ui.exportSheet
-import com.camry.play.ui.pairSheet
 import com.camry.play.ui.phonesSheet
 import com.camry.play.ui.quickSheet
 
@@ -71,12 +70,10 @@ object Demo {
             Car.album = "夏日公路"
             Car.speed = 62
         }
-        if (i.hasExtra("code")) Link.pairCode = i.getStringExtra("code") ?: ""
         if (i.hasExtra("tab")) a.debugTab = i.getIntExtra("tab", 0)
         if (i.hasExtra("page")) a.show(i.getIntExtra("page", 0))
         when (i.getStringExtra("sheet")) {
             "phones" -> a.openOverlay(::phonesSheet)
-            "pair" -> a.openOverlay(::pairSheet)
             "export" -> a.openOverlay(::exportSheet)
             "quick" -> {
                 a.showProjection()

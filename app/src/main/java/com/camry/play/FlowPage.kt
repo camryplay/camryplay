@@ -23,12 +23,16 @@ import android.os.RemoteException
 internal object FlowPage : ServiceConnection {
     private const val PACKAGE = "jp.pioneer.ceam.carmodeservice"
     private const val API = "$PACKAGE.ICarModeStub"
+    private const val GO = 3
     private const val GET = 6
     private const val SET = 8
 
     /** 表里的两页：爱趣听，和「丰云悦享」（就是我们的包名）。桌面启动时登记的。 */
     internal const val FLOW = "COM_TENCENT_WECARFLOW"
     internal const val OURS = "COM_GTMC_APP_FENGYUNYX_B819"
+
+    /** 原厂设置里的「蓝牙」页，配对手机在那里做。原厂的电话页也是这样跳过去的。 */
+    internal const val BLUETOOTH = "MM_09_04_01"
 
     internal const val STOCK = 0
     internal const val NOTHING = 1
@@ -78,6 +82,44 @@ internal object FlowPage : ServiceConnection {
     }
 
     private fun sync() = Car.onSource { push() }
+
+    /** 打开原厂的蓝牙设置。 */
+    fun bluetooth() = Car.onSource {
+        val problem = try {
+            if (go(BLUETOOTH)) null else "没连上页面管理"
+        } catch (e: RemoteException) {
+            "$e"
+        } catch (e: RuntimeException) {
+            "$e"
+        }
+        if (problem == null) Logs.core("打开原厂的蓝牙设置") else Logs.warn("打不开原厂的蓝牙设置：$problem")
+    }
+
+    /** 请页面管理跳到原厂的这一页。内容照原厂自己跳页时写的。 */
+    internal fun go(view: String): Boolean {
+        val to = manager ?: return false
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(API)
+            data.writeInt(1)
+            data.writeString(view)
+            data.writeInt(1)                    // 往前跳
+            data.writeInt(0)
+            data.writeStringList(emptyList())   // 中间插的页
+            data.writeInt(0)
+            data.writeByte(0)
+            data.writeInt(-1)                   // 哪一层，由它定
+            data.writeString("")                // 从哪一页来
+            data.writeString("")
+            to.transact(GO, data, reply, 0)
+            reply.readException()
+            return true
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
 
     /** 表里不是现在该有的样子就改。 */
     internal fun push() {

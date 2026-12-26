@@ -331,7 +331,6 @@ class ScreensTest {
             shot("connect-fail-$t", "demo" to "fail", "night" to night)
             shot("connect-ok-$t", "demo" to "ok", "night" to night)
             shot("phones-$t", "demo" to "ok", "night" to night, "sheet" to "phones")
-            shot("pair-$t", "demo" to "idle", "night" to night, "sheet" to "pair", "code" to "428 615")
             for (p in 1..5) shot("settings$p-$t", "demo" to "ok", "night" to night, "page" to p, "key" to 1)
             for (tab in 0..2) shot("debug$tab-$t", "demo" to "ok", "night" to night, "tab" to tab, "page" to 6, "key" to 1)
             shot("debug-reboot-$t", "demo" to "ok", "night" to night, "tab" to 0, "page" to 6, tap = "重启车机")
