@@ -42,6 +42,8 @@ object Info {
         val opus: Boolean = true,
         /** 音乐要哪种采样率：44100 或 48000。和车机音频输出的采样率一致，系统就不用重采样。 */
         val musicRate: Int = 48000,
+        /** 程序坞放在底部。不放底部时由手机决定，它放在驾驶员那边（左侧）。 */
+        val dockBottom: Boolean = false,
     )
 
     // ---- 音频格式。手机建一路音频流时从我们报的格式里挑一个，用一个位表示
@@ -93,6 +95,7 @@ object Info {
         val area = linkedMapOf<String, Any?>("widthPixels" to c.width, "heightPixels" to c.height, "originXPixels" to 0, "originYPixels" to 0)
         val view = LinkedHashMap(area)
         view["safeArea"] = LinkedHashMap(area).also { it["drawUIOutsideSafeArea"] = true }
+        if (c.dockBottom) view["viewAreaStatusBarEdge"] = 1
         val display = linkedMapOf<String, Any?>(
             "uuid" to DISPLAY_UUID,
             "type" to 110,

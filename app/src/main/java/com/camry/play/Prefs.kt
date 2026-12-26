@@ -12,6 +12,7 @@ object Prefs {
     val CAR_LOOK = Pref("car_look", 0)         // CarPlay 画面的昼夜，和 [APPEARANCE] 各管各的，取值一样
     val UI_SIZE = Pref("ui_size", 2)           // 0 小 1 中 2 大 3 超大，重新连接后生效
     val FPS = Pref("fps", 1)                   // 0 = 30 帧 1 = 60 帧
+    val DOCK = Pref("dock", 0)                 // CarPlay 的程序坞：0 左侧 1 底部，重新连接后生效
     val HUD = Pref("hud", 1)                   // HUD 转向提示
     val HUD_ALWAYS = Pref("hud_always", 0)     // HUD 全程常驻：不看提前距离，导航时一直显示下一个转向
     val COMPASS = Pref("compass", 1)           // 手机导航时仪表指南针跟着车头转

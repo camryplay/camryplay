@@ -177,6 +177,11 @@ class AirPlayTest {
         val plain = Plist.decode(Info.build(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 300, 60, null, "Toyota", false), identity())) as Map<*, *>
         assertEquals(0x4154L, ((plain["audioFormats"] as List<*>)[5] as Map<*, *>)["audioOutputFormats"])
         assertNull(plain["oemIcons"])
+        // 程序坞的位置只有选了底部才报
+        fun edges(m: Map<*, *>) = (((m["displays"] as List<*>)[0] as Map<*, *>)["viewAreas"] as List<*>).map { (it as Map<*, *>)["viewAreaStatusBarEdge"] }
+        assertEquals(listOf(null), edges(plain))
+        val low = Plist.decode(Info.build(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 300, 60, null, "Toyota", dockBottom = true), identity())) as Map<*, *>
+        assertEquals(listOf(1L), edges(low))
 
         // 麦克风发 PCM 时一包放多少采样：手机要求了照它的，否则取装得下的最长的
         assertEquals(320, Mic.pcmSamples(16000, 0))

@@ -107,7 +107,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         pairs = app.getSharedPreferences("pairs", Context.MODE_PRIVATE)
         Video.host = this
         Audio.init(app)
-        Prefs.listen { if (it === Prefs.UI_SIZE || it === Prefs.FPS) air?.config = info() }
+        Prefs.listen { if (it === Prefs.UI_SIZE || it === Prefs.FPS || it === Prefs.DOCK) air?.config = info() }
         Thread({ prepare() }, "cast-start").start()
     }
 
@@ -155,6 +155,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     private fun info() = Info.Config(
         Link.CAR_NAME, "Camry", "Toyota", bluetooth, Video.WIDTH, Video.HEIGHT,
         WIDTH_MM[Prefs[Prefs.UI_SIZE].coerceIn(0, 3)], if (Prefs.on(Prefs.FPS)) 60 else 30, icon, "Toyota", Opus.ready, Audio.outputRate(),
+        dockBottom = Prefs.on(Prefs.DOCK),
     )
 
     /** CarPlay 主屏上回车机的那个图标：把矢量画的标志画成 192 像素的 PNG。 */
