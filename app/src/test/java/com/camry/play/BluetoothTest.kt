@@ -70,7 +70,7 @@ class BluetoothTest {
                 135 -> { hangups++; open = false; r.writeInt(0) }
                 134 -> { r.writeInt(0); r.writeInt(if (open) 1 else 0) }
                 157 -> when (data.readInt()) {
-                    104 -> r.writeInt(1)
+                    104 -> r.writeInt(if (data.readInt() == android) 2 else 1)
                     100 -> {
                         val dev = data.readInt()
                         val want = data.readInt()
@@ -121,6 +121,7 @@ class BluetoothTest {
     private val calls = ArrayList<Int>()        // 叫车机去连过的手机
     private val cuts = ArrayList<Int>()         // 断开过哪些手机
     private var resumed = 0                     // 车机自己的定时重连开回来过几次
+    private var android = 0                     // 哪台不是苹果手机
     private var refuses = 0                     // 叫车机去连手机，它回什么
     private var inside = false                  // 手机连着热点
     private var daemon: Daemon? = null
@@ -182,6 +183,7 @@ class BluetoothTest {
         field("called").setInt(null, 0)
         field("calling").setInt(null, 0)
         field("paging").setInt(null, 0)
+        (field("others").get(null) as ArrayList<*>).clear()
         field("port").setInt(null, -1)
         field("retries").setInt(null, 0)
         field("session").set(null, null)
@@ -331,6 +333,7 @@ class BluetoothTest {
     @Test
     fun callsTheLastPhoneOnceThePairedListArrives() {
         stop()
+        settings.remove(4)
         daemon!!.loaded = false
         powerOn()
         assertTrue(calls.isEmpty())
@@ -378,6 +381,7 @@ class BluetoothTest {
     @Test
     fun handsBackToTheCarWhenThePhoneIsNotThereAtPowerOn() {
         stop()
+        settings.remove(4)
         powerOn()
         daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
         assertEquals(1, resumed)
@@ -392,6 +396,7 @@ class BluetoothTest {
     @Test
     fun handsBackToTheCarWhenItRefusesOrNeverAnswers() {
         stop()
+        settings.remove(4)
         refuses = -1
         powerOn()
         assertEquals(1, resumed)
@@ -407,6 +412,7 @@ class BluetoothTest {
     @Test
     fun puttingTheSettingBackAlreadyCallsThePhone() {
         stop()
+        settings.remove(4)
         settings[5] = 0x80
         Undo.of(app).note(Undo.PROFILES, 5 shl 8 or 3)
         powerOn()
@@ -414,6 +420,74 @@ class BluetoothTest {
         assertEquals(listOf(5), paged)
         assertTrue(calls.isEmpty())
         daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        assertEquals(1, resumed)
+    }
+
+    /** 上次那台不在，另一台在：叫到它，投它。前一台没连上的通知来两遍，不能当成这一台也不在。 */
+    @Test
+    fun callsTheOtherPhoneWhenTheLastOneIsNotThere() {
+        stop()
+        settings[35] = 3                        // 5 号的另一个编号，不再叫一遍
+        powerOn()
+        assertEquals(listOf(5), calls)
+        repeat(2) { daemon!!.tell(0xcf, 5, -108, 0, 0, 0) }
+        assertEquals(listOf(5, 4), calls)
+        assertEquals(0, resumed)
+        assertEquals("自己去连的，不打扰用户", Session.IDLE, Session.state)
+        daemon!!.phoneUp(4)
+        assertEquals(1, dials)
+        assertEquals(4, dialed)
+        settle(30_000)
+        assertEquals(listOf(5, 4), calls)
+        assertEquals(0, resumed)
+    }
+
+    /** 都不在：每台只叫一次，然后交回给车机。 */
+    @Test
+    fun callsEachPhoneOnceThenHandsBack() {
+        stop()
+        settings[6] = 3
+        powerOn()
+        for (dev in listOf(5, 4, 6)) daemon!!.tell(0xcf, dev, -108, 0, 0, 0)
+        assertEquals(listOf(5, 4, 6), calls)
+        assertEquals(1, resumed)
+        for (dev in listOf(5, 4, 6)) daemon!!.tell(0xcf, dev, -108, 0, 0, 0)
+        settle(30_000)
+        assertEquals(listOf(5, 4, 6), calls)
+        assertEquals(1, resumed)
+    }
+
+    /** 上次投屏时断的电，要连回去的那台不在：一样叫下一台。 */
+    @Test
+    fun callsTheOtherPhoneWhenTheOneToRejoinIsNotThere() {
+        stop()
+        Undo.of(app).note(Undo.PARTED, 5)
+        powerOn()
+        daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        assertEquals(listOf(5, 4), calls)
+        daemon!!.phoneUp(4)
+        assertEquals(4, dialed)
+    }
+
+    @Test
+    fun doesNotCallAPhoneThatIsNotAnIPhone() {
+        stop()
+        android = 4
+        powerOn()
+        daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        assertEquals(listOf(5), calls)
+        assertEquals(1, resumed)
+    }
+
+    /** 用户点了要连哪台，就只连那台。 */
+    @Test
+    fun aPressStopsCallingTheOthers() {
+        stop()
+        powerOn()
+        press()
+        daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
+        assertEquals(listOf(5), calls)
+        assertEquals(Session.FAILED, Session.state)
         assertEquals(1, resumed)
     }
 
