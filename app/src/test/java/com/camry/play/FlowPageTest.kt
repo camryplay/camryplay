@@ -25,6 +25,7 @@ class FlowPageTest {
         var page: String? = "没写过"
         var tail = 0
         val writes = ArrayList<String?>()
+        val homes = HashMap<String, String?>()
         var went: String? = null
 
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -50,6 +51,10 @@ class FlowPageTest {
                 return true
             }
             assertEquals(8, code)
+            if (id in FlowPage.HOMES) {
+                homes[id!!] = if (data.readInt() == 0) null else { data.readString(); data.readString(); data.readString() }
+                return true
+            }
             assertEquals(FlowPage.FLOW, id)
             page = null
             if (data.readInt() != 0) {
@@ -75,6 +80,8 @@ class FlowPageTest {
         set("manager", manager)
         set("now", -1)
         set("casting", false)
+        set("holding", false)
+        set("held", null)
     }
 
     @After
@@ -109,6 +116,35 @@ class FlowPageTest {
         assertEquals("MM_09_04_01", manager.went)
         set("manager", null)
         assertFalse("没连上不出错", FlowPage.go(FlowPage.BLUETOOTH))
+    }
+
+    /** 上电时桌面那条写空，挡好了说一声；之后还原。 */
+    @Test
+    fun holdsTheHomePageBack() {
+        fun homes(): Set<String?> {
+            FlowPage.writeHomes()
+            assertEquals(FlowPage.HOMES.toSet(), manager.homes.keys)
+            return manager.homes.values.toSet()
+        }
+        var told = 0
+        assertEquals("启动时先擦掉上次留下的", setOf<String?>(null), homes())
+        set("manager", null)                    // 刚上电还没连上
+        FlowPage.hold { told++ }
+        assertEquals(0, told)
+        set("manager", manager)
+        assertEquals(setOf<String?>(""), homes())
+        homes()
+        assertEquals("只说一次", 1, told)
+        set("manager", null)
+        FlowPage.release()
+        set("manager", manager)
+        assertEquals(setOf<String?>(null), homes())
+
+        manager.known = false
+        set("holding", true)
+        set("held", { told++ })
+        homes()
+        assertEquals("没写成不能说挡好了", 1, told)
     }
 
     @Test

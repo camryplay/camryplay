@@ -19,6 +19,8 @@ import android.os.RemoteException
  *
  * 爱趣听被禁用、卸载了也一样用。表在它的内存里，断电就没了；投屏中途我们没了，下次启动时擦掉。
  * 对它的调用都在车机线程上，只在上面三种情况互相变的时候调一次。
+ *
+ * 同一张表也用来在上电时挡住原厂桌面，见 [hold]。
  */
 internal object FlowPage : ServiceConnection {
     private const val PACKAGE = "jp.pioneer.ceam.carmodeservice"
@@ -31,6 +33,9 @@ internal object FlowPage : ServiceConnection {
     internal const val FLOW = "COM_TENCENT_WECARFLOW"
     internal const val OURS = "COM_GTMC_APP_FENGYUNYX_B819"
 
+    /** 原厂桌面，混动的是另一页。 */
+    internal val HOMES = arrayOf("MM_07_02_01", "MM_07_02_01_813")
+
     /** 原厂设置里的「蓝牙」页，配对手机在那里做。原厂的电话页也是这样跳过去的。 */
     internal const val BLUETOOTH = "MM_09_04_01"
 
@@ -40,6 +45,8 @@ internal object FlowPage : ServiceConnection {
 
     @Volatile private var manager: IBinder? = null
     @Volatile private var casting = false
+    @Volatile private var holding = false
+    private var held: (() -> Unit)? = null      // 挡好了告诉谁。在锁里动
     private var now = -1        // 现在写着哪一种，-1 是不知道。只在车机线程上动
 
     private val changed: (Pref) -> Unit = { if (it === Prefs.AUTO_OPEN) sync() }
@@ -71,6 +78,7 @@ internal object FlowPage : ServiceConnection {
     /** 连上了，或者它重启过：表里是什么不知道，重新写。 */
     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
         manager = binder
+        homes()
         Car.onSource {
             now = -1
             push()
@@ -82,6 +90,42 @@ internal object FlowPage : ServiceConnection {
     }
 
     private fun sync() = Car.onSource { push() }
+
+    /**
+     * 上电时原厂会把桌面叫到前面一次。把桌面那条的包名写空，这一次就叫不出来；桌面还在后面待着，[release] 以后按桌面键照旧。
+     * 要抢在它前面写好（大约有 1 秒），所以不排车机线程的队，那边刚上电时要加载先锋的库。写好了调 [then]，在别的线程上；没写成不调。
+     */
+    fun hold(then: () -> Unit) {
+        synchronized(this) { held = then }
+        holding = true
+        if (manager != null) homes()
+    }
+
+    /** 还原桌面那条。 */
+    fun release() {
+        if (!holding) return
+        holding = false
+        homes()
+    }
+
+    /** 连上时也写一次：上次没来得及还原就没了的话，在这里还原。 */
+    private fun homes() = Thread({ writeHomes() }, "home").start()
+
+    @Synchronized
+    internal fun writeHomes() {
+        val to = manager ?: return
+        val hold = holding
+        try {
+            for (h in HOMES) if (!write(to, h, if (hold) NOTHING else STOCK)) return Logs.warn("原厂的页面表里没有我们那一页，挡不住桌面")
+            if (!hold) return
+            held?.invoke()
+            held = null
+        } catch (e: RemoteException) {
+            Logs.warn("改不了原厂桌面那一条：$e")
+        } catch (e: RuntimeException) {
+            Logs.warn("改不了原厂桌面那一条：$e")
+        }
+    }
 
     /** 打开原厂的蓝牙设置。 */
     fun bluetooth() = Car.onSource {
@@ -127,7 +171,7 @@ internal object FlowPage : ServiceConnection {
         val want = if (!casting || !Prefs.on(Prefs.AUTO_OPEN)) STOCK else if (Video.front) NOTHING else US
         if (want == now) return
         try {
-            if (write(to, want)) now = want else Logs.warn("原厂的页面表里没有我们那一页")
+            if (write(to, FLOW, want)) now = want else Logs.warn("原厂的页面表里没有我们那一页")
         } catch (e: RemoteException) {
             Logs.warn("改不了原厂的页面表：$e")
         } catch (e: RuntimeException) {
@@ -135,15 +179,15 @@ internal object FlowPage : ServiceConnection {
         }
     }
 
-    /** 照抄我们那一条，只有包名可能换成空的。没有那一条返回 false。 */
-    private fun write(to: IBinder, want: Int): Boolean {
+    /** 把 [page] 那条写成照抄我们那一条，只有包名可能换成空的。没有我们那一条返回 false。 */
+    private fun write(to: IBinder, page: String, want: Int): Boolean {
         val ask = Parcel.obtain()
         val ours = Parcel.obtain()
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
             data.writeInterfaceToken(API)
-            data.writeString(FLOW)
+            data.writeString(page)
             if (want == STOCK) data.writeInt(0) else {
                 ask.writeInterfaceToken(API)
                 ask.writeString(OURS)

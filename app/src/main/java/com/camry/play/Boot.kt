@@ -18,9 +18,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 「开机完成」；先锋上电时发的 [RESUME] 留作后备，它要排队，晚得多。
  * 开关关着时这个接收器是停用的，系统不会为它起我们的进程。
  *
- * 界面要等原厂桌面先出来再打开，不然会被它盖住。桌面在上电 1 秒时就请求回到前面，但原厂的页面管理一次只做一件事，
- * 要等警告画面摆好才轮到它，实测是我们收到通知后 1.1 秒多一点。我们排在它后面，桌面就在我们下面，我们出了问题也看得到它；
- * 这时警告画面还挡着。连接不等这个：热点和蓝牙在进程起来时就开始了，见 [App]。
+ * 原厂桌面在上电 1 秒时也请求到前面来，要等警告画面摆好才轮到它，实测是我们收到通知后 1.1 秒多一点。
+ * 所以先让它这一次叫不出来（[FlowPage.hold]），再打开我们的界面，几秒后还原；桌面本来就在我们下面，按桌面键照常回去。
+ * 没挡成就等它出来以后再打开，不然会被它盖住。连接不等这个：热点和蓝牙在进程起来时就开始了，见 [App]。
  */
 class Boot : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -30,9 +30,16 @@ class Boot : BroadcastReceiver() {
         openedAt = System.currentTimeMillis()
         home = false
         val app = context.applicationContext
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (!Video.front) open(app, "车机上电，自动打开（${intent.action?.substringAfterLast('.')}）")
-        }, AFTER_HOME_MS)
+        val main = Handler(Looper.getMainLooper())
+        var done = false        // 只在主线程上动
+        fun go(how: String) {
+            if (done) return
+            done = true
+            if (!Video.front) open(app, "车机上电，自动打开（${intent.action?.substringAfterLast('.')}，$how）")
+        }
+        FlowPage.hold { main.post { go("挡住了原厂桌面") } }
+        main.postDelayed({ go("没挡住原厂桌面") }, AFTER_HOME_MS)
+        main.postDelayed({ FlowPage.release() }, HOLD_MS)
     }
 
     companion object {
@@ -41,8 +48,11 @@ class Boot : BroadcastReceiver() {
         /** 两条通知隔这么久以内算同一次上电。 */
         private const val SAME_MS = 60_000L
 
-        /** 收到上电通知后等这么久再打开界面，让原厂桌面先出来。 */
+        /** 没挡住原厂桌面的话，收到上电通知后等这么久再打开界面，让它先出来。 */
         internal const val AFTER_HOME_MS = 1_300L
+
+        /** 挡这么久就还原，这期间按桌面键没有反应。大部分时间警告画面还在。 */
+        internal const val HOLD_MS = 4_000L
 
         /** 桌面万一来得比我们晚，还是会盖上来。过了这段时间桌面再出来，就是用户按的。 */
         private const val HOME_MS = 10_000L

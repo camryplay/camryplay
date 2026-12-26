@@ -81,7 +81,7 @@ class BootTest {
         assertNull("别的通知不管", opened("x"))
     }
 
-    /** 先让原厂桌面出来，我们再打开，才不会被它盖住。 */
+    /** 没挡住原厂桌面：先让它出来，我们再打开，才不会被它盖住。 */
     @Test
     fun opensAfterTheHomePage() {
         Boot().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
@@ -95,6 +95,20 @@ class BootTest {
         Video.front = true
         ShadowLooper.idleMainLooper(Boot.AFTER_HOME_MS, TimeUnit.MILLISECONDS)
         assertNull("用户已经自己打开了", shadowOf(app).nextStartedActivity)
+    }
+
+    /** 挡住了原厂桌面就马上打开，之后不再打开第二次，过几秒还原。 */
+    @Test
+    fun opensAtOnceWhenTheHomePageIsHeld() {
+        fun f(name: String) = FlowPage::class.java.getDeclaredField(name).apply { isAccessible = true }
+        Boot().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertTrue(f("holding").getBoolean(FlowPage))
+        @Suppress("UNCHECKED_CAST") (f("held").get(FlowPage) as () -> Unit)()
+        ShadowLooper.idleMainLooper()
+        assertEquals(MainActivity::class.java.name, shadowOf(app).nextStartedActivity?.component?.className)
+        ShadowLooper.idleMainLooper(Boot.HOLD_MS, TimeUnit.MILLISECONDS)
+        assertNull("只打开一次", shadowOf(app).nextStartedActivity)
+        assertFalse("还原了", f("holding").getBoolean(FlowPage))
     }
 
     @Test
