@@ -55,17 +55,20 @@ internal enum class Stock(val pref: Pref, private val label: String, private val
  * 上电约 25 秒后原厂弹的「网络异常！请激活4G流量」，过 3 秒它自己再转到微信扫码实名认证。用户可以选择不要它弹。
  *
  * 弹不弹由系统界面 sysview 看流量卡的状态：先联网问，问不到就用自己上次存的，没存过当成 2（没激活）；3 是已激活，不弹。
- * 打开开关就替它存成 3。只骗过这一页，桌面自己的实名认证页、流量卡本身都不受影响。
+ * 没激活的卡也能连上那台服务器（台架实测，上电 27 秒问到 2），所以要两样一起做：
  *
- * - 上电时车机连着网、服务器又说没激活，还是会弹，而且它会改存 2。所以我们每次启动再存一遍。
- * - 它已经存着 3 或 6（也不弹）就不动。我们存的写成一行，它自己存的分好几行，关开关时靠这个认出是我们的，删掉就等于没存过。
- * - 和上面一样断电、卸载以后还在，要先关掉再卸载。
+ * - 替它存成 3。它已经存着 3 或 6（也不弹）就不动。我们存的写成一行，它自己存的分好几行，关开关时靠这个认出是我们的，
+ *   删掉就等于没存过。和上面一样断电、卸载以后还在，要先关掉再卸载。
+ * - 不让车机查到 ctms5g.com 的地址，它问不到就用存的。防火墙规则在内存里，断电就没了，所以每次启动都要加，
+ *   要开着「开机自启」才赶得上。开关开着时，微信实名页也查不到状态，要激活流量得先关掉。
  */
 internal object SimPage {
     private const val FILE = "/data/data/jp.pioneer.ceam.sysview/shared_prefs/KingCardStatus.xml"
     private const val OURS = "<map><int name=\"status\" value=\"3\" /></map>"
-    internal const val HIDE = "grep -q 'value=\"[36]\"' $FILE || { echo '$OURS' >$FILE && chown system:system $FILE && chmod 660 $FILE; }"
-    internal const val SHOW = "! grep -q '^<map><int' $FILE || rm $FILE"
+    private const val RULE = "OUTPUT -p udp --dport 53 -m string --algo bm --string ctms5g -j REJECT"
+    internal const val HIDE = "{ grep -q 'value=\"[36]\"' $FILE || { echo '$OURS' >$FILE && chown system:system $FILE && chmod 660 $FILE; }; } && " +
+        "for t in iptables ip6tables; do \$t -w -C $RULE || \$t -w -I $RULE || exit 1; done"
+    internal const val SHOW = "for t in iptables ip6tables; do \$t -w -D $RULE; done; ! grep -q '^<map><int' $FILE || rm $FILE"
 
     fun start() {
         if (Prefs.on(Prefs.NO_SIM_PAGE)) Thread({ apply() }, "simpage").start()

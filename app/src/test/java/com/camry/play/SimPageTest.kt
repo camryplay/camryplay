@@ -32,10 +32,20 @@ class SimPageTest {
     private val listener: (Pref) -> Unit = { if (it == Prefs.NO_SIM_PAGE) SimPage.sync { failures++ } }
     private var failures = 0
 
+    private companion object {
+        val TABLES = listOf("iptables", "ip6tables")
+    }
+
     @Before
     fun setUp() {
         Prefs.init(RuntimeEnvironment.getApplication())
         Stock.root = { ran.add(it); sh(it) }
+        // 假的防火墙：规则一行一条记在文件里
+        for (t in TABLES) File(dir.root, t).apply {
+            writeText("#!/bin/sh\nf=\$0.rules; shift; op=\$1; shift; touch \$f\ncase \$op in\n-C) grep -qxF -- \"\$*\" \$f;;\n-I) echo \"\$*\" >>\$f;;\n" +
+                "-D) grep -qxF -- \"\$*\" \$f && { grep -vxF -- \"\$*\" \$f >\$f.new; mv \$f.new \$f; };;\nesac\n")
+            setExecutable(true)
+        }
     }
 
     @After
@@ -46,8 +56,13 @@ class SimPageTest {
 
     private fun sh(cmd: String): String? {
         val here = cmd.replace(Regex("/data/data/jp\\.pioneer\\.ceam\\.sysview/shared_prefs/KingCardStatus\\.xml"), file.path).replace("chown system:system", "chown ${System.getProperty("user.name")}")
-        return if (ProcessBuilder("sh", "-c", here).redirectErrorStream(true).start().waitFor() == 0) null else "命令没有成功"
+        val p = ProcessBuilder("sh", "-c", here).redirectErrorStream(true)
+        p.environment()["PATH"] = dir.root.path + ":" + System.getenv("PATH")
+        return if (p.start().waitFor() == 0) null else "命令没有成功"
     }
+
+    /** 两张表里各有几条规则。 */
+    private fun rules() = TABLES.map { t -> File(dir.root, "$t.rules").let { if (it.exists()) it.readLines() else emptyList() } }
 
     /** 系统自己存的样子。 */
     private fun stock(status: Int) = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"status\" value=\"$status\" />\n</map>\n"
@@ -70,9 +85,14 @@ class SimPageTest {
         turn(true)
         val ours = file.readText()
         assertTrue(ours, "name=\"status\" value=\"3\"" in ours)
-        turn(true)                              // 每次启动再来一遍，不变
+        val blocked = rules()
+        assertEquals(listOf(1, 1), blocked.map { it.size })
+        assertTrue("--dport 53" in blocked[0][0] && "ctms5g" in blocked[0][0])
+        turn(true)                              // 每次启动再来一遍，不变，规则也不重复加
         assertEquals(ours, file.readText())
+        assertEquals(blocked, rules())
         turn(false)
+        assertEquals(listOf(0, 0), rules().map { it.size })
         assertFalse(file.exists())              // 没存过就是没激活，和原来一样
         turn(false)                             // 没有文件也不算失败
         turn(true)                              // 没有文件时自己建
@@ -90,6 +110,7 @@ class SimPageTest {
             file.writeText(stock(status))
             turn(true)
             assertEquals(stock(status), file.readText())
+            assertEquals(listOf(1, 1), rules().map { it.size })
             turn(false)
             assertEquals(stock(status), file.readText())
         }
