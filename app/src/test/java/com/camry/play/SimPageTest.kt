@@ -1,0 +1,113 @@
+package com.camry.play
+
+import android.app.Application
+import android.os.Looper
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** 屏蔽「请激活4G流量」：命令真的在 sh 里跑一遍，只把车机上的路径和用户换掉。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [25], application = Application::class)
+class SimPageTest {
+    @get:Rule
+    val dir = TemporaryFolder()
+
+    private val root = Stock.root
+    private val ran = LinkedBlockingQueue<String>()
+    private val file get() = File(dir.root, "KingCardStatus.xml")
+    private val listener: (Pref) -> Unit = { if (it == Prefs.NO_SIM_PAGE) SimPage.sync { failures++ } }
+    private var failures = 0
+
+    @Before
+    fun setUp() {
+        Prefs.init(RuntimeEnvironment.getApplication())
+        Stock.root = { ran.add(it); sh(it) }
+    }
+
+    @After
+    fun tearDown() {
+        Prefs.unlisten(listener)
+        Stock.root = root
+    }
+
+    private fun sh(cmd: String): String? {
+        val here = cmd.replace(Regex("/data/data/jp\\.pioneer\\.ceam\\.sysview/shared_prefs/KingCardStatus\\.xml"), file.path).replace("chown system:system", "chown ${System.getProperty("user.name")}")
+        return if (ProcessBuilder("sh", "-c", here).redirectErrorStream(true).start().waitFor() == 0) null else "命令没有成功"
+    }
+
+    /** 系统自己存的样子。 */
+    private fun stock(status: Int) = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name=\"status\" value=\"$status\" />\n</map>\n"
+
+    private fun turn(on: Boolean) {
+        Prefs[Prefs.NO_SIM_PAGE] = if (on) 1 else 0
+        assertTrue(SimPage.apply())
+    }
+
+    @Test
+    fun nothingRunsByDefault() {
+        assertFalse(Prefs.on(Prefs.NO_SIM_PAGE))
+        SimPage.start()
+        assertEquals(null, ran.poll(200, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun hidesAndRestores() {
+        file.writeText(stock(2))
+        turn(true)
+        val ours = file.readText()
+        assertTrue(ours, "name=\"status\" value=\"3\"" in ours)
+        turn(true)                              // 每次启动再来一遍，不变
+        assertEquals(ours, file.readText())
+        turn(false)
+        assertFalse(file.exists())              // 没存过就是没激活，和原来一样
+        turn(false)                             // 没有文件也不算失败
+        turn(true)                              // 没有文件时自己建
+        assertEquals(ours, file.readText())
+        file.writeText(stock(2))                // 车机联网问到没激活，改了回去：启动时再存一遍
+        SimPage.start()
+        val until = System.currentTimeMillis() + 5000
+        while (file.readText() != ours && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertEquals(ours, file.readText())
+    }
+
+    @Test
+    fun aCardThatReallyIsActiveIsLeftAlone() {
+        for (status in intArrayOf(3, 6)) {
+            file.writeText(stock(status))
+            turn(true)
+            assertEquals(stock(status), file.readText())
+            turn(false)
+            assertEquals(stock(status), file.readText())
+        }
+    }
+
+    @Test
+    fun flipsBackOnceWhenTheCommandFails() {
+        Stock.root = { ran.add(it); "命令没有成功" }
+        Prefs.listen(listener)
+        Prefs[Prefs.NO_SIM_PAGE] = 1
+        assertEquals(SimPage.HIDE, ran.poll(5, TimeUnit.SECONDS))
+        val until = System.currentTimeMillis() + 5000
+        while (failures == 0 && System.currentTimeMillis() < until) {
+            Thread.sleep(10)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        assertEquals(1, failures)
+        assertFalse(Prefs.on(Prefs.NO_SIM_PAGE))
+        assertEquals(null, ran.poll(200, TimeUnit.MILLISECONDS))   // 拨回去不再执行，不然会来回转
+    }
+}

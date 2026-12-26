@@ -8,7 +8,7 @@ import android.os.Looper
 /**
  * 车机自带的两个应用，用户可以选择禁用，给投屏让出处理器和内存。默认不动它们。
  *
- * 这是唯一一处改别的应用的地方，用户要求的。禁用由系统记着，断电以后还在，不然上电时它们照样启动；
+ * 改别的应用的只有这里和下面的 [SimPage]，都是用户要求的。禁用由系统记着，断电以后还在，不然上电时它们照样启动；
  * 我们被卸载时也还在，所以要先取消禁用再卸载。忘了的话重新装上，开关会照系统里的实际情况显示，再关掉就行。
  * 恢复用 default-state：回到出厂时的「没人动过」，不是「被人启用」。
  */
@@ -48,5 +48,55 @@ internal enum class Stock(val pref: Pref, private val label: String, private val
     companion object {
         /** 测试里换成假的。 */
         internal var root: (String) -> String? = Root::run
+    }
+}
+
+/**
+ * 上电约 25 秒后原厂弹的「网络异常！请激活4G流量」，过 3 秒它自己再转到微信扫码实名认证。用户可以选择不要它弹。
+ *
+ * 弹不弹由系统界面 sysview 看流量卡的状态：先联网问，问不到就用自己上次存的，没存过当成 2（没激活）；3 是已激活，不弹。
+ * 打开开关就替它存成 3。只骗过这一页，桌面自己的实名认证页、流量卡本身都不受影响。
+ *
+ * - 上电时车机连着网、服务器又说没激活，还是会弹，而且它会改存 2。所以我们每次启动再存一遍。
+ * - 它已经存着 3 或 6（也不弹）就不动。我们存的写成一行，它自己存的分好几行，关开关时靠这个认出是我们的，删掉就等于没存过。
+ * - 和上面一样断电、卸载以后还在，要先关掉再卸载。
+ */
+internal object SimPage {
+    private const val FILE = "/data/data/jp.pioneer.ceam.sysview/shared_prefs/KingCardStatus.xml"
+    private const val OURS = "<map><int name=\"status\" value=\"3\" /></map>"
+    internal const val HIDE = "grep -q 'value=\"[36]\"' $FILE || { echo '$OURS' >$FILE && chown system:system $FILE && chmod 660 $FILE; }"
+    internal const val SHOW = "! grep -q '^<map><int' $FILE || rm $FILE"
+
+    fun start() {
+        if (Prefs.on(Prefs.NO_SIM_PAGE)) Thread({ apply() }, "simpage").start()
+    }
+
+    /** 这一次是我们自己把开关拨回去的，不用再执行。只在主线程上用。 */
+    private var undoing = false
+
+    /** 开关动了，在主线程调。[failed] 告诉界面：没弄成，开关已经拨回去了，要重画。 */
+    fun sync(failed: () -> Unit) {
+        if (undoing) return
+        val want = Prefs[Prefs.NO_SIM_PAGE]
+        Thread({
+            if (!apply()) Handler(Looper.getMainLooper()).post {
+                if (Prefs[Prefs.NO_SIM_PAGE] == want) {
+                    undoing = true
+                    Prefs[Prefs.NO_SIM_PAGE] = 1 - want
+                    undoing = false
+                    failed()
+                }
+            }
+        }, "simpage").start()
+    }
+
+    /** 连着拨几下也一条一条来，每次都看开关最后停在哪。没弄成回 false。 */
+    @Synchronized
+    internal fun apply(): Boolean {
+        val hide = Prefs.on(Prefs.NO_SIM_PAGE)
+        val why = Stock.root(if (hide) HIDE else SHOW)
+        val what = if (hide) "屏蔽" else "恢复"
+        if (why == null) Logs.core("4G 激活页已$what") else Logs.warn("4G 激活页没能$what：$why")
+        return why == null
     }
 }

@@ -83,6 +83,7 @@ class MainActivity : Activity() {
             Prefs.DUCK -> Car.writeDuck { duckChanged() }
             Prefs.NO_SPEECH -> Stock.SPEECH.sync(this) { if (page == MEDIA_PAGE) show(page) }
             Prefs.NO_FLOW -> Stock.FLOW.sync(this) { if (page == MEDIA_PAGE) show(page) }
+            Prefs.NO_SIM_PAGE -> SimPage.sync { if (page == BASE_PAGE) show(page) }
             Prefs.DEBUG -> {
                 Logs.verbose = Prefs.on(Prefs.DEBUG)
                 Logs.core(if (Logs.verbose) "调试模式已打开，开始记录全部日志" else "调试模式已关闭")
@@ -361,6 +362,7 @@ class MainActivity : Activity() {
             R.drawable.ic_sliders, R.drawable.ic_pulse, R.drawable.ic_log,
         )
         const val MEDIA_PAGE = 4
+        const val BASE_PAGE = 5
         const val LOG_PAGE = 7
     }
 }

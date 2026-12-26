@@ -18,5 +18,6 @@ class App : Application() {
         Cast.start(this)
         Hotspot.start(this)
         Bluetooth.start(this)
+        SimPage.start()
     }
 }
