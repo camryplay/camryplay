@@ -55,7 +55,8 @@ fun connectPage(a: MainActivity): Page {
     fun refresh() {
         val s = Session
         val known = Session.total(s.prev) > 0
-        sub.text = if (s.state == Session.IDLE) "无线 CarPlay" else s.phone + " · 无线 CarPlay"
+        // 手机名放后面：连接中途才知道真名，放前面换名字时整行会跳
+        sub.text = if (s.state == Session.IDLE) "无线 CarPlay" else "无线 CarPlay · " + s.phone
         title.text = TITLES[s.state]
         extra.removeAllViews()
         bottom.removeAllViews()
