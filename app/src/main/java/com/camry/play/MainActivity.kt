@@ -313,7 +313,7 @@ class MainActivity : Activity() {
         enter?.set("进入投屏", R.drawable.ic_cast, if (on) Btn.PRI else Btn.OFF)
         enter?.setPadding(0, 0, 0, 0)
         status?.text = when (Session.state) {
-            Session.CONNECTED -> Session.phone
+            Session.CONNECTED -> Session.phone      // 这一栏窄，只放得下手机名；有线还是无线，连接页上写着
             Session.CONNECTING -> "连接中"
             else -> "未连接"
         }

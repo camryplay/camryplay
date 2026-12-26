@@ -15,6 +15,21 @@ object Demo {
 
     fun handle(a: MainActivity, i: Intent) {
         val now = SystemClock.uptimeMillis()
+        i.getStringExtra("wired")?.let {
+            when (it) {
+                // 和原厂的「ADB On USB」开关跑的是同一个脚本：off 是接手机的用法，on 是 adb
+                "off", "on" -> Thread({
+                    val problem = if (it == "on") Wired.adb() else Root.run("sh /system/bin/role_to_dio.sh")
+                    Logs.core("USB 口切到${if (it == "on") " adb" else "接手机"}：${problem ?: "成功"}")
+                }, "usb").start()
+                // 撤掉下面那个等拔线的。空跑时口子会断一下，它会当成拔了线，把口子切成供电
+                "unready" -> Thread({ Root.run("pkill -f '[w]hile grep -q configured'") }, "usb").start()
+                // 等电脑线拔掉，再把口子切成平时接手机的用法，省得断电重启
+                "ready" -> Thread({ Root.run("( while grep -q configured /sys/class/udc/ci_hdrc.0/state; do sleep 1; done; sleep 2; sh /system/bin/role_to_dio.sh ) > /dev/null 2>&1 &") }, "usb").start()
+                "host" -> Thread({ Logs.core("试还原：${Wired.tryHost() ?: "开始"}") }, "usb").start()
+                else -> Wired.start(a, it)
+            }
+        }
         if (i.hasExtra("night")) Car.night = i.getIntExtra("night", 0) != 0
         when (i.getStringExtra("demo")) {
             "idle" -> {
@@ -47,6 +62,22 @@ object Demo {
                 if (Link.phones.isEmpty()) {
                     Link.phones.add(Phone(PHONE, "00:00:00:00:00:01", System.currentTimeMillis()))
                     Link.phones.add(Phone("iPhone 13", "00:00:00:00:00:02", System.currentTimeMillis() - 3 * 86400000L))
+                }
+            }
+        }
+        if (i.getStringExtra("demo")?.startsWith("usb") == true) {
+            Session.end()
+            Session.begin(PHONE, now - 1130, true)
+            intArrayOf(1820, 650, 490, 1240).copyInto(Session.prev)
+            when (i.getStringExtra("demo")) {
+                "usb-idle" -> Session.end()
+                "usb-run" -> Session.advise("正在切换 USB，先不要拔线")
+                "usb-fail" -> Session.fail("手机没认出车机", "点重试，或把线拔下重新插一次", now + 6870)
+                "usb-ok" -> {
+                    Session.stageDone(now + 690)
+                    Session.stageDone(now + 1340)
+                    Session.stageDone(now + 1830)
+                    Session.stageDone(now + 3070)
                 }
             }
         }

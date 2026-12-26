@@ -114,6 +114,8 @@ class BootTest {
         assertFalse("还原了", f("holding").getBoolean(FlowPage))
     }
 
+    private fun running(on: Boolean) = Wired::class.java.getDeclaredField("running").apply { isAccessible = true }.setBoolean(null, on)
+
     /** 开关开着：上电 15 秒后把 USB 口切到 adb，同一次上电只切一次。关着不切。 */
     @Test
     fun opensAdbOnceAWhileAfterPowerOn() {
@@ -138,7 +140,14 @@ class BootTest {
             assertTrue("到时间切", called.tryAcquire(3, TimeUnit.SECONDS))
             pass(Boot.ADB_MS * 2)
             assertFalse("只切一次", called.tryAcquire(200, TimeUnit.MILLISECONDS))
+
+            running(true)
+            set("openedAt", 0L)
+            Boot().onReceive(app, Intent(Boot.RESUME))
+            pass(Boot.ADB_MS * 2)
+            assertFalse("正在用有线，不切", called.tryAcquire(200, TimeUnit.MILLISECONDS))
         } finally {
+            running(false)
             Boot.adb = was
         }
     }

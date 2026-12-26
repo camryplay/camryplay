@@ -28,6 +28,10 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         val publicKey: String,
         /** 是不是跑在投屏隧道里。 */
         val tunnel: Boolean,
+        /** 有线时，CarPlay 的网络接口在 USB 设备里是第几号；-1 是没走有线。 */
+        val usb: Int = -1,
+        /** 有线时车机在 USB 网卡上的 IPv6 地址。 */
+        val ipv6: String = "",
     )
 
     /** 苹果鉴权芯片。两个调用都可能要等上一会儿。 */
@@ -68,6 +72,12 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         /** 导航显示部件的编号：报身份时声明，订阅导航时要对上。 */
         private const val ROUTE_DISPLAY = 42
         private const val WPA2 = 2
+        /**
+         * 有线时报给手机能取多少电，毫安。报 0 时 Lightning 的手机投屏一两秒后就说没在充电，报 500 一直说在充。
+         * 鉴权刚通过、报出去的那一刻偶尔会断一下再自己连上，报 0 也一样：50 欧时报 500 是 34 次里 4 次，报 0 是 21 次里 1 次（2026-12-26 台架）。
+         * 再多就不行了，投着屏每几秒断一次：报 1000 的 85 秒断 17 次，报 1500 的 38 秒断 5 次；报 500 连过 157、90、39 秒都没断。
+         */
+        private const val USB_MA = 500
         const val SOURCE_VERSION = "950.7.1"
     }
 
@@ -88,6 +98,16 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     private val receives = intArrayOf(0xAA00, 0xAA02, 0xAA04, 0xAA05, 0xEA00, 0xEA01, 0x5001, 0x5201, 0x5202, 0x5204, 0xAE01, 0x4158, 0x4155, 0x4300, 0x4E0D, 0x4E0E, 0x5702)
     private var receiveCount = receives.size
     private var retried = false
+
+    init {
+        // 有线不用热点：换掉给热点信息的那条，改报供电；手机那几条和热点有关的也不要
+        if (cfg.usb >= 0) {
+            sends[sends.indexOf(0x5703)] = 0xAE03
+            drop(0x4E0D)
+            drop(0x4E0E)
+            drop(0x5702)
+        }
+    }
 
     private var wifiSends = 0
     private var startSends = 0
@@ -111,6 +131,10 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     var call = NO_CALL; private set
     private val callId = Array(4) { "" }
     private val callState = IntArray(4)
+
+    // ---- 手机的电量（百分比）和充电状态，-1 是还没报。只有有线时订，记日志用
+    private var level = -1
+    private var charging = -1
 
     // ---- 导航
     var routeActive = false; private set
@@ -150,7 +174,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
 
     /**
      * 热点能连了没有。还不能连的时候照样握手、鉴权，只是手机来要热点信息和投屏入口时先不答，能连了马上补上：
-     * 早说了手机找不到热点，要过好几秒才再找。
+     * 早说了手机找不到热点，要过好几秒才再找。有线时说的是 USB 上那块网卡，见 Wired.ready。
      */
     fun hotspot(on: Boolean, now: Long) {
         this.now = now
@@ -232,6 +256,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             0xAA04 -> fail("手机不认鉴权芯片的签名")
             0xAA05 -> {
                 io.onStage(AUTHENTICATED)
+                if (cfg.usb >= 0) send(w.begin(0xAE03).u16(0, USB_MA).u8(1, 1).finish())
                 // 蓝牙串口投屏时还留着，在那边也订的话，手机每秒要多发一份没人用的导航
                 if (cfg.tunnel) subscribe()
             }
@@ -241,6 +266,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             0x4300 -> sendStart()
             0x5001 -> nowPlaying()
             0x4155 -> callUpdate()
+            0xAE01 -> battery()
             0x5201 -> routeUpdate()
             0x5202 -> maneuverUpdate()
         }
@@ -250,14 +276,19 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         w.begin(0x1D01)
         w.str(0, cfg.name).str(1, cfg.model).str(2, cfg.manufacturer).str(3, cfg.serial).str(4, cfg.firmware).str(5, cfg.hardware)
         w.u16s(6, sends, sendCount).u16s(7, receives, receiveCount)
-        w.u8(8, 0)                                 // 不给手机供电
+        w.u8(8, if (cfg.usb >= 0) 2 else 0)        // 给不给手机供电
         w.u16(9, 20)
         w.group(10).u8(0, 1).str(1, "com.camry.play").u8(2, 0).end()
         w.str(12, "en").str(13, "en")
-        // 蓝牙这条通道
-        w.group(17).u16(0, 0).str(1, "blue").flag(2).blob(3, cfg.bluetooth).str(4, "blue").flag(5).end()
-        // 无线 CarPlay：告诉手机要连的热点名
-        w.group(24).u16(0, 1).str(1, cfg.ssid).flag(2).u16(3, 1).flag(4).flag(5).end()
+        if (cfg.usb >= 0) {
+            // USB 这条通道：手机当主机，能跑 iAP2，也能跑 CarPlay，网络接口是第几号
+            w.group(16).u16(0, 0).str(1, "USBHostTransport").flag(2).u8(3, cfg.usb).flag(4).end()
+        } else {
+            // 蓝牙这条通道
+            w.group(17).u16(0, 0).str(1, "blue").flag(2).blob(3, cfg.bluetooth).str(4, "blue").flag(5).end()
+            // 无线 CarPlay：告诉手机要连的热点名
+            w.group(24).u16(0, 1).str(1, cfg.ssid).flag(2).u16(3, 1).flag(4).flag(5).end()
+        }
         // 导航显示：路名最长 64，最多存 8 个动作；后两项是车道信息
         w.group(30).u16(0, ROUTE_DISPLAY).str(1, "RouteGuidance").u16(2, 64).u16(4, 64).u16(6, 8).u16(7, 64).u16(8, 8).end()
         return w.finish()
@@ -321,12 +352,20 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         owesStart = !open
         if (!open || startSends++ >= 3) return
         send(startSession())
-        if (startSends == 1) io.onStage(STARTED)
+        if (startSends > 1) return
+        io.onStage(STARTED)
+        // 有线时手机不开投屏隧道，曲目、导航、电话只能在这条上订。放在投屏入口后面，不耽误连接
+        if (cfg.usb >= 0) {
+            subscribe()
+            // 有没有真的充进去：外接电源、充电状态、电量
+            send(w.begin(0xAE00).flag(4).flag(5).flag(6).finish())
+        }
     }
 
     private fun startSession(): ByteArray {
         w.begin(0x4301)
-        w.group(1).str(0, cfg.ssid).str(1, cfg.passphrase).u8(2, cfg.channel).str(3, cfg.address).u8(4, WPA2).end()
+        if (cfg.usb >= 0) w.group(0).str(0, cfg.ipv6).end()
+        else w.group(1).str(0, cfg.ssid).str(1, cfg.passphrase).u8(2, cfg.channel).str(3, cfg.address).u8(4, WPA2).end()
         w.u32(2, cfg.port.toLong()).str(3, cfg.deviceId).str(4, cfg.publicKey).str(5, SOURCE_VERSION)
         return w.finish()
     }
@@ -350,6 +389,22 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             }
         }
         io.onTrack(this)
+    }
+
+    private fun battery() {
+        val was = level * 8 + charging
+        while (r.next()) when (r.id) {
+            5 -> charging = r.uint().toInt()
+            6 -> level = r.uint().toInt()
+        }
+        if (level * 8 + charging == was) return
+        val state = when (charging) {
+            0 -> "没在充电"
+            1 -> "正在充电"
+            2 -> "已充满"
+            else -> "充电状态 $charging"
+        }
+        io.log("手机电量 $level%，$state")
     }
 
     private fun callUpdate() {

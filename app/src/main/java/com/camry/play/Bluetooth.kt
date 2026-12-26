@@ -744,11 +744,11 @@ internal object Bluetooth : IBinder.DeathRecipient {
         if (port < 0) tell(why)
     }
 
-    /** 没连上，在界面上说一声。手机已经连上投屏或者过了第 [stage] 段（见 [Session]）的时候不打扰。 */
+    /** 没连上，在界面上说一声。手机已经连上投屏、正在走有线或者过了第 [stage] 段（见 [Session]）的时候不打扰。 */
     private fun tell(why: String, what: String = "蓝牙连不上", stage: Int = 0) {
         val now = SystemClock.uptimeMillis()
         main.post {
-            if (Session.state == Session.CONNECTED || Session.state == Session.CONNECTING && Session.stage > stage) return@post
+            if (Session.state == Session.CONNECTED || Session.state == Session.CONNECTING && (Session.wired || Session.stage > stage)) return@post
             if (Session.state != Session.CONNECTING) Session.begin("iPhone", now)
             Session.fail(what, why, now, stage)
         }
@@ -766,6 +766,12 @@ internal object Bluetooth : IBinder.DeathRecipient {
             dialing(false)
         }
         if (port >= 0) return
+        if (Wired.busy) {
+            Logs.v { "蓝牙：正在用有线，不连串口" }
+            // 用户点了另一台 iPhone，有线正在收尾：收完就连它。别的等有线没用成再接着连，见 [takeOver]
+            if (asked && !Wired.active) wanting(true) else redial = true
+            return
+        }
         if (dialing) {
             Logs.v { "蓝牙：正在连串口，等它的结果" }
             return
@@ -993,6 +999,20 @@ internal object Bluetooth : IBinder.DeathRecipient {
         }
     }
 
+    /**
+     * 有线用完了，换无线来连：手机的蓝牙连着就现在连，没连着等它连回来。哪条线程都能调。
+     * [used] 是真用过有线；没用成的，只有这期间挡下过无线才接着连。
+     */
+    fun takeOver(used: Boolean) {
+        bt?.post {
+            if (wanted) return@post dial(true)
+            if (!used && !redial) return@post
+            redial = false
+            cancelled = false
+            if (Prefs.on(Prefs.AUTO_CONNECT)) if (here() > 0) dial(false) else redial = true
+        }
+    }
+
     /** 手机已经连上 Wi-Fi、iAP2 改走投屏隧道了，或者用户取消了：蓝牙串口用完了，断开它。哪条线程都能调。 */
     fun release() {
         bt?.post {
@@ -1000,7 +1020,17 @@ internal object Bluetooth : IBinder.DeathRecipient {
             wanting(false)
             cancelled = !Hotspot.up
             redial = false
+            offered = 0
             hangUp("用完了，断开")
+        }
+    }
+
+    /** 插上线要走有线了：连着一半的无线停下。有线没用成的话 [takeOver] 会接着连。哪条线程都能调。 */
+    fun giveWay() {
+        bt?.post {
+            if (port < 0) return@post
+            redial = true
+            hangUp("让给有线")
         }
     }
 
@@ -1012,8 +1042,16 @@ internal object Bluetooth : IBinder.DeathRecipient {
     }
 
     private fun opened(p: Int) {
+        val ours = dialing
         dialing(false)
         if (port >= 0) return
+        // 插着线时蓝牙会自己连回来，理了它手机就同时拿到两个投屏入口（2026-12-26 实车）
+        if (Wired.busy) {
+            if (ours) redial = true
+            Logs.core("正在用有线，断开蓝牙串口")
+            call(PORT_DISCONNECT, { it.writeInt(p) }) {}
+            return
+        }
         val address = text(DEVICE_ADDRESS, near)                 // 通知里也带手机编号，但实测是 0，用不上
         if (address.isNotEmpty()) Prefs.lastPhone = address
         val cfg = Cast.iap(false)
@@ -1062,7 +1100,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
         giveBack()
         val now = SystemClock.uptimeMillis()
         // 手机连上 Wi-Fi 以后蓝牙串口断开是正常的；还没到那一步就断了才算失败
-        main.post { if (Session.state == Session.CONNECTING && Session.stage < 2) Session.fail("蓝牙串口断了", reason, now) }
+        main.post { if (Session.state == Session.CONNECTING && !Session.wired && Session.stage < 2) Session.fail("蓝牙串口断了", reason, now) }
     }
 
     /** 投屏入口发出去，手机正常一两秒就来连。过了这么久没来就再发一次，最多 [CALLS] 次。 */
@@ -1084,6 +1122,11 @@ internal object Bluetooth : IBinder.DeathRecipient {
 
     /** 入口发出去了，手机还没拿到热点的地址。 */
     private var expecting = false
+
+    /** 投屏入口是什么时候发给手机的。手机来了、用户取消了是 0；串口断了不清，发出去的收不回来。见 [Wired]。 */
+    @Volatile
+    var offered = 0L
+        private set
 
     /** 手机没进热点，正在多等它。 */
     private var patient = false
@@ -1113,6 +1156,10 @@ internal object Bluetooth : IBinder.DeathRecipient {
      */
     private val noShow = object : Runnable {
         override fun run() {
+            if (Wired.busy) {                               // 插上线了，等着看要不要换有线，不再叫它
+                bt?.postDelayed(this, SOON_MS)
+                return
+            }
             val phone = Prefs.lastPhone
             val fresh = !Prefs.met(phone)
             if (fresh && expecting && !patient && called == 0 && !inside()) {
@@ -1126,6 +1173,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
                 if (called == 0 && !patient && !inside()) main.post { Session.advise("请在手机 Wi-Fi 里选 ${Hotspot.ssid()}") }
                 called++
                 Logs.core("手机没来连投屏，再叫它一次")
+                offered = SystemClock.uptimeMillis()
                 session?.startAgain(SystemClock.uptimeMillis())
                 arm()
                 bt?.postDelayed(this, ANSWER_MS)
@@ -1153,6 +1201,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
 
     /** 手机连上投屏了。哪条线程都能调。 */
     fun joined() {
+        offered = 0
         bt?.post {
             bt?.removeCallbacks(noShow)
             called = 0
@@ -1203,6 +1252,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
                 }
                 else -> {
                     Logs.core("已把热点和投屏入口发给手机")
+                    offered = now
                     called = 0
                     expecting = true
                     patient = false

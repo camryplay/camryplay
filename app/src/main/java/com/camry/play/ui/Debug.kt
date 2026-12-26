@@ -94,7 +94,7 @@ private fun statusTab(a: MainActivity): View {
         summary.text = "正在打开 adb"
         summary.setTextColor(c.mu)
         Thread({
-            val problem = com.camry.play.Root.adb()
+            val problem = com.camry.play.Wired.adb()
             if (problem == null) com.camry.play.Logs.core("已把 USB 口切到 adb") else com.camry.play.Logs.warn("adb 没打开：$problem")
             body.post {
                 if (!body.isAttachedToWindow) return@post

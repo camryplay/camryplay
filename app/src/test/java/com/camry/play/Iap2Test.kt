@@ -259,10 +259,10 @@ class Iap2Test {
 
     // ---------------------------------------------------------------- 整个流程
 
-    private class Phone(tunnel: Boolean = false, val test: Iap2Test, certificate: ByteArray? = ByteArray(700) { it.toByte() }) : Iap2Session.Io, Iap2Session.Auth {
+    private class Phone(tunnel: Boolean = false, val test: Iap2Test, certificate: ByteArray? = ByteArray(700) { it.toByte() }, usb: Int = -1) : Iap2Session.Io, Iap2Session.Auth {
         val cfg = Iap2Session.Config(
             "Toyota", "819B", "Toyota", "0001", "1.0", "1.0", test.hex("AA BB CC DD EE FF"),
-            "CamryPlay", "secret123", 149, "192.168.50.1", 7000, "AA:BB:CC:DD:EE:FF", "aabbcc", tunnel,
+            "CamryPlay", "secret123", 149, "192.168.50.1", 7000, "AA:BB:CC:DD:EE:FF", "aabbcc", tunnel, usb, "fe80::1",
         )
         val cert = certificate
         val s = Iap2Session(cfg, this, this)
@@ -444,6 +444,25 @@ class Iap2Test {
         assertNull(p.closed)
     }
 
+    /** 有线的网卡还没好：入口压着，好了补一条，曲目这些还是跟在入口后面订。 */
+    @Test
+    fun wiredKeepsTheEntranceUntilTheNetworkIsUp() {
+        val p = Phone(test = this, usb = 1)
+        p.s.hotspot(false, 0)
+        p.sync()
+        p.say(0x1D00)
+        p.say(0xAA05)
+        assertTrue(p.say(0x4300).isEmpty())
+        assertEquals(listOf(Iap2Session.LINK, Iap2Session.AUTHENTICATED), p.stages)
+
+        p.s.hotspot(true, 5000)
+        // 一次最多 4 条在路上，订电量那条等手机确认了才走
+        assertEquals(listOf("43 01", "50 00", "52 00", "41 54"), p.heard().map { it.copyOfRange(4, 6).hex() })
+        assertEquals(Iap2Session.STARTED, p.stages.last())
+        p.s.hotspot(true, 5001)
+        assertTrue("补过了", p.heard().isEmpty())
+    }
+
     /** 手机拿了投屏入口没来连：原样再发一次。没发过的不发，关了也不发。 */
     @Test
     fun callsThePhoneAgain() {
@@ -473,6 +492,38 @@ class Iap2Test {
         p.s.hotspot(true, 5000)
         assertTrue(p.heard().isEmpty())
         assertEquals(1, p.say(0x4300).size)
+    }
+
+    @Test
+    fun wiredReportsTheUsbTransportAndItsAddress() {
+        val p = Phone(test = this, usb = 1)
+        p.sync()
+        val id = p.say(0x1D00).single().hex()
+        // 报供电的 AE03 顶掉热点的 5703；手机那几条和热点有关的不要
+        assertTrue(id.contains("00 20 00 06 AA 01 AA 03 50 00 50 02 52 00 52 03 AE 00 AE 02 41 57 41 59 41 54 41 56 43 01 AE 03"))
+        assertTrue(id.contains("AE 01 41 58 41 55 43 00 00 05 00 08 02"))
+        // USB 部件：编号 0，能跑 iAP2，网络接口是 1 号，能跑 CarPlay；没有蓝牙和热点那两个
+        assertTrue(id.contains("00 2C 00 10 00 06 00 00 00 00 00 15 00 01 55 53 42 48 6F 73 74 54 72 61 6E 73 70 6F 72 74 00 00 04 00 02 00 05 00 03 01 00 04 00 04"))
+        assertFalse(id.contains("62 6C 75 65") || id.contains("43 61 6D 72 79 50 6C 61 79"))
+        // 过了鉴权先报供电
+        assertEquals("40 40 00 11 AE 03 00 06 00 00 01 F4 00 05 00 01 01", p.say(0xAA05).single().hex())
+        // 投屏入口里是 IPv6 地址，没有热点名和密码；手机不开隧道，曲目、导航、电话、电量跟在后面订，只订一次
+        val all = p.say(0x4300).map { it.hex() }
+        assertEquals(listOf("43 01", "50 00", "52 00", "41 54"), all.map { it.substring(12, 17) })
+        // 一次最多 4 条在路上，订电量那条等手机确认了才走
+        assertEquals(listOf("40 40 00 12 AE 00 00 04 00 04 00 04 00 05 00 04 00 06", "43 01"), p.say(0x4300).map { it.hex() }.mapIndexed { i, m -> if (i == 0) m else m.substring(12, 17) })
+        // 电量变了才记；缺一项就用上次的
+        p.say(0xAE01, "00 05 00 05 01 00 06 00 06 00 4E")
+        assertEquals("手机电量 78%，正在充电", p.logs.last())
+        val n = p.logs.size
+        p.say(0xAE01, "00 06 00 06 00 4E")
+        assertEquals(n, p.logs.size)
+        p.say(0xAE01, "00 05 00 05 00")
+        assertEquals("手机电量 78%，没在充电", p.logs.last())
+        val start = all[0]
+        assertTrue(start.startsWith("40 40") && start.contains("43 01 00 10 00 00 00 0C 00 00 66 65 38 30 3A 3A 31 00 00 08 00 02 00 00 1B 58"))
+        assertFalse(start.contains("73 65 63 72 65 74"))
+        assertNull(p.closed)
     }
 
     @Test

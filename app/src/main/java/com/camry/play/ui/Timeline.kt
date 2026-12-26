@@ -76,7 +76,7 @@ class Timeline(ctx: Context) : View(ctx) {
                 kind[i] = if (s.state == Session.CONNECTING && i == s.stage) RUN
                 else if (s.state == Session.FAILED && i == s.broken) BAD else WAIT
                 value[i] = when (kind[i]) {
-                    RUN -> DOING[i]
+                    RUN -> if (s.wired) WIRED_DOING[i] else DOING[i]
                     BAD -> "失败"
                     else -> "—"
                 }
@@ -179,7 +179,7 @@ class Timeline(ctx: Context) : View(ctx) {
                 }
             }
             small.color = nameColor
-            cv.drawText(NAMES[i], x + pad, 33 * d, small)
+            cv.drawText((if (Session.wired) WIRED_NAMES else NAMES)[i], x + pad, 33 * d, small)
             big.color = fg
             cv.drawText(value[i]!!, x + pad, h - 14 * d, big)
             val n = note[i]
@@ -208,5 +208,7 @@ class Timeline(ctx: Context) : View(ctx) {
         const val WAIT = 4
         val NAMES = arrayOf("蓝牙", "鉴权", "Wi-Fi", "画面")
         val DOING = arrayOf("连接中", "验证中", "入网中", "启动中")
+        val WIRED_NAMES = arrayOf("USB", "鉴权", "网络", "画面")
+        val WIRED_DOING = arrayOf("切换中", "验证中", "连接中", "启动中")
     }
 }

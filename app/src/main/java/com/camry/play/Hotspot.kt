@@ -227,6 +227,7 @@ object Hotspot {
      * （hostapd 和 DHCP 程序还活着，但已经是空壳）：这时把热点收掉，等它再开好，热点也跟着再起。
      * 这些通知都在 hotspot 这条线程上收，一件做完再收下一件。
      * 系统 Wi-Fi 没开的话替它开一次：这台车机平时就是开着的（原厂在开机约 3 分钟时自己开），我们只是可能比它早一步。
+     * 正在连有线的话热点先不起，等它连完（[go]）；系统 Wi-Fi 照样先开着。
      * 投屏中被关掉的话马上再打开，一分钟最多一次：真有谁要关着它，不和它抢。
      */
     fun start(context: Context) {
@@ -251,7 +252,7 @@ object Hotspot {
             }
             stale = false
             if (now == WifiManager.WIFI_STATE_ENABLED) {
-                if (!up) bring(app)
+                if (!up) if (Wired.connecting) Logs.core("正在连有线，热点等它连完再起") else bring(app)
             } else if (now == WifiManager.WIFI_STATE_DISABLED || now == WifiManager.WIFI_STATE_UNKNOWN) {
                 val since = SystemClock.uptimeMillis() - reopened
                 if (since < OPENING_MS) return@Runnable     // 刚发了打开的命令，还没轮到；到时候 [recheck] 再看
@@ -267,7 +268,7 @@ object Hotspot {
                     asked = true
                     Logs.core("系统 Wi-Fi 没开，先把它打开")
                     if (!wifi.setWifiEnabled(true)) failed("车机的 Wi-Fi 打不开")
-                    else {
+                    else if (!Wired.connecting) {
                         // 系统开 Wi-Fi 要三四秒：蓝牙这时就能去连手机，握手和鉴权正好同时做；
                         // 热点还没好，名称和密码压着，等 [up] 再发（见 Iap2Session.hotspot）
                         started = true
@@ -288,6 +289,8 @@ object Hotspot {
             }
         }
         recheck = follow
+        // Wi-Fi 还没开好的不用管：开好了自己会来通知。这时跑 [follow] 会当成没打开
+        freed = Runnable { if (!up && wifi.wifiState == WifiManager.WIFI_STATE_ENABLED) follow.run() }
         tellWhy = Runnable { record(WHY_OFF, File(app.filesDir, "run/wifi.txt"), "车机 Wi-Fi") }
         again = Runnable {
             asked = false
@@ -322,6 +325,12 @@ object Hotspot {
     private var tellWhy = Runnable {}
     private var handler: Handler? = null
     private var again = Runnable {}
+    private var freed = Runnable {}
+
+    /** 有线连完了，等着它的热点可以起了。哪条线程都能调。 */
+    fun go() {
+        handler?.post(freed)
+    }
 
     /** 手机一直进不来，要整个重起一遍。 */
     @Volatile

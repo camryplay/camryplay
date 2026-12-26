@@ -20,6 +20,7 @@ object Prefs {
     val WHEEL = Pref("wheel", 1)               // 方向盘切歌
     val DOUBLE_PAUSE = Pref("double_pause", 0) // 双击上一首暂停
     val AUTO_CONNECT = Pref("auto_connect", 1)
+    val WIRED = Pref("wired", 1)               // 插上 iPhone 自动走有线，见 [Wired]
     val STAY_CUT = Pref("stay_cut", 0)         // 投屏时手机蓝牙又连上就再断开
     val AUTO_START = Pref("auto_start", 1)
     val BOOT_ADB = Pref("boot_adb", 0)         // 上电后自动把 USB 口切到 adb，重启后也能连电脑。开着时口子不能接 U 盘
@@ -84,16 +85,21 @@ object Prefs {
         if (met(phone) != yes) sp.edit().putBoolean("met_$phone", yes).apply()
     }
 
-    /** 上一次完整连接的四段用时（毫秒），重启后还在。 */
-    fun loadTimes(out: IntArray) {
-        for (i in out.indices) out[i] = sp.getInt("time$i", 0)
+    /** 上一次完整连接的四段用时（毫秒），重启后还在。有线和无线各存各的。 */
+    fun loadTimes(out: IntArray, wired: Boolean = false) {
+        for (i in out.indices) out[i] = sp.getInt((if (wired) "wired_time" else "time") + i, 0)
     }
 
-    fun saveTimes(ms: IntArray) {
+    fun saveTimes(ms: IntArray, wired: Boolean = false) {
         val e = sp.edit()
-        for (i in ms.indices) e.putInt("time$i", ms[i])
+        for (i in ms.indices) e.putInt((if (wired) "wired_time" else "time") + i, ms[i])
+        e.putBoolean("last_wired", wired)
         e.apply()
     }
+
+    /** 上一次完整连接走的是有线。 */
+    val lastWired: Boolean
+        get() = sp.getBoolean("last_wired", false)
 
     /** 只在主线程调用。 */
     fun listen(l: (Pref) -> Unit) {

@@ -175,6 +175,32 @@ class HotspotWifiTest {
         assertFalse("热点没起来，不能留着 started", Hotspot.started || Hotspot.up)
     }
 
+    /** 插着 iPhone 上电：系统 Wi-Fi 照样先开，热点等有线连完；那时 Wi-Fi 还没开好也不算失败。 */
+    @Test
+    fun waitsForTheWiredConnection() {
+        shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_DISABLED)
+        Wired.connecting = true
+        try {
+            Hotspot.start(app)
+            settle()
+            assertTrue("系统 Wi-Fi 照样先开", wifi.isWifiEnabled)
+            turn(WifiManager.WIFI_STATE_ENABLED)
+            assertEquals("有线还在连，没去起热点", "", Hotspot.problem)
+
+            Wired.connecting = false
+            shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_DISABLED)
+            Hotspot.go()
+            settle()
+            assertEquals("Wi-Fi 还没开好，不算没打开", "", Hotspot.problem)
+            shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_ENABLED)
+            Hotspot.go()
+            settle()
+            assertTrue("有线连完了，去起热点", Hotspot.problem.startsWith("root 通道用不了"))
+        } finally {
+            Wired.connecting = false
+        }
+    }
+
     /** 投屏中被关掉：马上再打开；一分钟里又被关，就不和它抢。没在投屏时不管。 */
     @Test
     fun reopensWifiTurnedOffWhileCasting() {

@@ -241,6 +241,8 @@ class AirPlayTest {
         assertEquals(listOf(null), edges(plain))
         val low = Plist.decode(Info.build(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 300, 60, null, "Toyota", dockBottom = true), identity())) as Map<*, *>
         assertEquals(listOf(1L), edges(low))
+        val cd = Plist.decode(Info.build(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 300, 60, null, "Toyota", musicRate = 44100), identity())) as Map<*, *>
+        assertEquals(listOf(0x800L, 0x400000L), listOf(4, 8).map { ((cd["audioFormats"] as List<*>)[it] as Map<*, *>)["audioOutputFormats"] })
 
         // 麦克风发 PCM 时一包放多少采样：手机要求了照它的，否则取装得下的最长的
         assertEquals(320, Mic.pcmSamples(16000, 0))
@@ -446,6 +448,9 @@ class AirPlayTest {
             assertEquals(9, formats.size)
             assertEquals(mapOf("type" to 100L, "audioType" to "telephony", "audioOutputFormats" to 0x70004154L, "audioInputFormats" to 0x70004154L), formats[5])
             assertEquals(mapOf("type" to 102L, "audioType" to "media", "audioOutputFormats" to 0x800000L), formats[8])
+            // 有线走的 PCM：音乐只报车机输出的采样率，播报不报低的
+            assertEquals(mapOf("type" to 100L, "audioType" to "media", "audioOutputFormats" to 0x8000L), formats[4])
+            assertEquals(mapOf("type" to 101L, "audioType" to "default", "audioOutputFormats" to 0x70008800L), formats[7])
             assertEquals(9, (info["audioLatencies"] as List<*>).size)
             assertEquals(mapOf("type" to 100L, "inputLatencyMicros" to 0L, "outputLatencyMicros" to 0L), (info["audioLatencies"] as List<*>)[0])
             val display = (info["displays"] as List<*>)[0] as Map<*, *>

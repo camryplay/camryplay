@@ -130,6 +130,8 @@ object Info {
             "uuid" to uid, "name" to name, "displayUUID" to DISPLAY_UUID, "hidDescriptor" to descriptor,
             "hidVendorID" to 2, "hidProductID" to 1, "hidCountryCode" to 0,
         )
+        // 有线时音乐走主声道的 PCM，不压缩：只报车机输出的那种采样率（立体声），两头都不用重采样
+        val pcm = if (c.musicRate == 44100) 0x800 else 0x8000
         val info = linkedMapOf<String, Any?>(
             "sourceVersion" to SOURCE_VERSION,
             "features" to FEATURES,
@@ -148,16 +150,16 @@ object Info {
                 latency(100, "speechRecognition"), latency(100, "alert"), latency(101, null), latency(101, "default"), latency(102, "default"),
             ),
             // 100 主声道、101 提示音、102 音乐。0xC3FC 是 PCM 8–32 kHz 和 48 kHz 的单双声道，0x4154 是 PCM 单声道，
-            // 0x70000000 是 Opus，0x800000 / 0x400000 是 48 / 44.1 kHz 的 AAC-LC。通话和语音必须带 Opus，只报 PCM 手机会把所有声音留在自己身上
+            // 0x8800 是 PCM 44.1 和 48 kHz 立体声：有线时播报走它，报了低的手机就挑 8 kHz（2026-12-25 台架）。0x70000000 是 Opus，0x800000 / 0x400000 是 48 / 44.1 kHz 的 AAC-LC。通话和语音必须带 Opus，只报 PCM 手机会把所有声音留在自己身上
             "audioFormats" to listOf(
                 format(100, "compatibility", 0xC3FC, 0x4154, c.opus),
                 format(101, "compatibility", 0xC3FC, 0, c.opus),
-                format(100, "default", 0x7000C3FC, 0x70004154, c.opus),
-                format(100, "alert", 0x7000C3FC, 0, c.opus),
-                format(100, "media", 0xC3FC, 0, c.opus),
+                format(100, "default", 0x70008800, 0x70004154, c.opus),
+                format(100, "alert", 0x70008800, 0, c.opus),
+                format(100, "media", pcm, 0, c.opus),
                 format(100, "telephony", 0x70004154, 0x70004154, c.opus),
                 format(100, "speechRecognition", 0x70004154, 0x70004154, c.opus),
-                format(101, "default", 0x7000C3FC, 0, c.opus),
+                format(101, "default", 0x70008800, 0, c.opus),
                 format(102, "media", if (c.musicRate == 44100) 0x400000 else 0x800000, 0, c.opus),
             ),
             "extendedFeatures" to listOf("vocoderInfo", "enhancedRequestCarUI"),

@@ -187,6 +187,7 @@ class BluetoothTest {
         field("resuming").setInt(null, 0)
         field("playing").setBoolean(null, false)
         field("called").setInt(null, 0)
+        field("offered").setLong(null, 0)
         field("calling").setInt(null, 0)
         field("paging").setInt(null, 0)
         (field("others").get(null) as ArrayList<*>).clear()
@@ -1302,6 +1303,97 @@ class BluetoothTest {
         settle(4_000)
         assertEquals("来了就不叫了，也不断开", 0, hangups)
         assertEquals(0, field("called").getInt(null))
+    }
+
+    private fun wired(name: String, on: Boolean) =
+        Wired::class.java.getDeclaredField(name).apply { isAccessible = true }.setBoolean(null, on)
+
+    /** 朋友 2026-12-26 的日志：有线正在连，蓝牙自己又连回来，把无线入口也发给了手机。 */
+    @Test
+    fun theSerialThatComesBackWhileWiredIsHungUp() {
+        daemon!!.phoneUp(4)
+        try {
+            wired("running", true)
+            daemon!!.tell(0x1f6, 0, 0, 0)
+            assertEquals("不理它", -1, field("port").getInt(null))
+            assertEquals(1, hangups)
+            Session.begin("iPhone", 0, true)
+            daemon!!.tell(0x1f7, 0, 0)
+            assertEquals("也不能说有线失败", Session.CONNECTING, Session.state)
+        } finally {
+            wired("running", false)
+        }
+        assertEquals(1, dials)
+        Bluetooth.takeOver(false)
+        settle()
+        assertEquals("是我们拨的，有线没用成就接着连", 2, dials)
+    }
+
+    /** 插上线：连着一半的无线停下，不把有线说成失败；有线没用成，再接着连。 */
+    @Test
+    fun theHalfConnectedWirelessGivesWay() {
+        daemon!!.phoneUp(4)
+        daemon!!.tell(0x1f6, 0, 0, 0)
+        Session.begin("iPhone", 0, true)
+        Bluetooth.giveWay()
+        settle()
+        assertEquals(1, hangups)
+        assertEquals(Session.CONNECTING, Session.state)
+        Bluetooth.takeOver(false)
+        settle()
+        assertEquals(2, dials)
+    }
+
+    /** 有线连着时在列表里点另一台 iPhone：先停下有线，等 USB 口还原完再连它。 */
+    @Test
+    fun pickingAnotherPhoneStopsTheCable() {
+        stop()
+        calls.clear()
+        Prefs[Prefs.AUTO_CONNECT] = 0
+        powerOn()
+        val other = Phone("phone5", "02:00:00:00:00:05", 0)
+        Prefs.lastPhone = "02:00:00:00:00:06"
+        try {
+            wired("running", true)
+            wired("stopped", false)
+            Link.phones.clear()
+            Link.phones.add(Phone("phone6", "02:00:00:00:00:06", 0))
+            Link.phones.add(other)
+            Session.begin("iPhone", 0, true)
+            Link.connect(app, other)
+            settle()
+            assertFalse(Wired.active)
+            daemon!!.phoneUp(5)
+            settle()
+            assertEquals("插着的可能就是它，先等", 0, dials)
+        } finally {
+            wired("running", false)
+        }
+        Bluetooth.takeOver(false)
+        settle()
+        assertEquals("关着自动连接也要连，是用户点的", 1, dials)
+    }
+
+    /** 入口发出去的时间记着：手机来了、用户取消了才清，串口断了不清。等着换有线的时候不再叫手机。 */
+    @Test
+    fun remembersWhenTheEntranceWentOut() {
+        daemon!!.phoneUp(4)
+        assertEquals(0, Bluetooth.offered)
+        credentialsSent()
+        assertTrue(Bluetooth.offered > 0)
+        try {
+            wired("waiting", true)
+            settle(5_000)
+            assertEquals("等着的时候不叫", 0, field("called").getInt(null))
+        } finally {
+            wired("waiting", false)
+        }
+        settle(1_200)
+        assertEquals("不等了就接着叫", 1, field("called").getInt(null))
+        daemon!!.tell(0x1f7, 0, 0)
+        assertTrue("收不回来", Bluetooth.offered > 0)
+        Bluetooth.joined()
+        assertEquals(0, Bluetooth.offered)
     }
 
     @Test

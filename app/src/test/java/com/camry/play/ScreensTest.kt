@@ -367,6 +367,8 @@ class ScreensTest {
             shot("connect-fail-$t", "demo" to "fail", "night" to night)
             shot("connect-ok-$t", "demo" to "ok", "night" to night)
             shot("phones-$t", "demo" to "ok", "night" to night, "sheet" to "phones")
+            for (d in listOf("idle", "run", "fail", "ok")) shot("usb-$d-$t", "demo" to "usb-$d", "night" to night)
+            shot("usb-phones-$t", "demo" to "usb-ok", "night" to night, "sheet" to "phones")
             for (p in 1..5) shot("settings$p-$t", "demo" to "ok", "night" to night, "page" to p, "key" to 1)
             for (tab in 0..2) shot("debug$tab-$t", "demo" to "ok", "night" to night, "tab" to tab, "page" to 6, "key" to 1)
             shot("debug-reboot-$t", "demo" to "ok", "night" to night, "tab" to 0, "page" to 6, tap = "重启车机")
@@ -410,5 +412,111 @@ class ScreensTest {
         assertEquals(15000, Session.waited)
         Session.end()
         assertTrue(Session.prev.contentEquals(intArrayOf(600, 200, 1600, 900)))
+    }
+
+    /** 有线和无线各记各的上次用时，重启后也是；最后一次走的哪种也记得。 */
+    @Test
+    fun wiredTimesAreKeptApart() {
+        Prefs.init(org.robolectric.RuntimeEnvironment.getApplication())
+        fun run(wired: Boolean, step: Int) {
+            Session.begin("iPhone", 0, wired)
+            for (i in 1..Session.STAGES) Session.stageDone(i * step.toLong())
+            Session.end()
+        }
+        run(false, 700)
+        run(true, 1000)
+        assertTrue(Session.wired)
+        assertEquals(4000, Session.total(Session.prev))
+        Session.load()
+        assertTrue("最后一次是有线", Session.wired)
+        assertEquals(4000, Session.total(Session.prev))
+        Session.begin("iPhone", 0)
+        assertEquals("无线只跟无线比", 2800, Session.total(Session.prev))
+        Session.end()
+    }
+
+    /** 换成有线时，让开的那次无线晚一点才断干净：不能把正在连的有线说成失败。 */
+    @Test
+    fun theWirelessThatGaveWayDoesNotFailTheWired() {
+        Robolectric.buildActivity(MainActivity::class.java).setup()
+        val main = shadowOf(Looper.getMainLooper())
+        Session.begin("iPhone", 0, true)
+        Cast.onSessionEnd("换成有线")
+        main.idle()
+        assertEquals(Session.CONNECTING, Session.state)
+        Session.reach(2, 3000)
+        Cast.onSessionEnd("手机断开了连接")
+        main.idle()
+        assertEquals("自己的断了才算失败", Session.FAILED, Session.state)
+        Session.begin("iPhone", 0)
+        Session.end()
+    }
+
+    /** 有线时左下角和无线一样只写手机名，一般长度的放得下，不截断。 */
+    @Test
+    fun theWiredPhoneNameFitsInTheSideBar() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        Session.begin("Somebody的iPhone", 0, true)
+        for (i in 1..Session.STAGES) Session.stageDone(i * 700L)
+        a.hideProjection()      // 连上会自己进投屏，这里看的是回到应用以后的左下角
+        shadowOf(Looper.getMainLooper()).idle()
+        val out = ArrayList<View>()
+        a.window.decorView.findViewsWithText(out, "Somebody的iPhone", View.FIND_VIEWS_WITH_TEXT)
+        val side = out.map { it as TextView }.single { it.text.toString() == "Somebody的iPhone" }
+        assertEquals(0, side.layout.getEllipsisCount(0))
+        Session.end()
+    }
+
+    /** 名字从投屏那边来，只在有线时用。没插 iPhone 时点重试不走有线。 */
+    @Test
+    fun wiredLearnsThePhoneNameAndRetryNeedsACable() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val main = shadowOf(Looper.getMainLooper())
+        Session.begin("iPhone", 0, true)
+        Cast.onPhone("我的手机")
+        main.idle()
+        assertEquals("我的手机", Session.phone)
+        Session.begin("iPhone", 0)
+        Cast.onPhone("我的手机")
+        main.idle()
+        assertEquals("iPhone", Session.phone)
+        Session.end()
+        assertFalse(Wired.retry(a.applicationContext))
+    }
+
+    /** 插上线时无线入口刚发出去：先等手机来不来，来了就只充电；用户取消了就不等。 */
+    @Test
+    fun theCableWaitsForThePhoneThatWasJustInvited() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val main = shadowOf(Looper.getMainLooper())
+        val offered = Bluetooth::class.java.getDeclaredField("offered").apply { isAccessible = true }
+        fun wait(ms: Long) = main.idleFor(java.time.Duration.ofMillis(ms))
+        fun plug() = Wired::class.java.getDeclaredMethod("plugged", android.content.Context::class.java).apply { isAccessible = true }.invoke(Wired, a.applicationContext)
+        try {
+            Session.begin("iPhone", 0)
+            offered.setLong(null, android.os.SystemClock.uptimeMillis())
+            wait(1000)
+            plug()
+            assertTrue("先等着", Wired.busy)
+            assertFalse(Wired.running)
+            wait(1900)
+            assertTrue("从发出去那时起等满 3 秒", Wired.busy)
+            wait(200)
+            assertFalse("等完了；这里没有真手机，不会接着开始", Wired.busy)
+
+            offered.setLong(null, android.os.SystemClock.uptimeMillis())
+            plug()
+            assertTrue(Wired.busy)
+            Wired.stop()
+            assertFalse("用户取消了", Wired.busy)
+
+            Session.reach(2, 1000)
+            plug()
+            assertFalse("手机已经从无线来了，只充电", Wired.busy)
+        } finally {
+            Wired.stop()
+            offered.setLong(null, 0)
+            Session.end()
+        }
     }
 }

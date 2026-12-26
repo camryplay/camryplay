@@ -70,6 +70,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     @Volatile
     private var iap: Handler? = null
+
+    /** 正在投屏，或者正要出画面。 */
+    val live get() = iap != null
     private var tunnel: Iap2Session? = null
     private val tick = Runnable {
         tunnel?.tick(SystemClock.uptimeMillis())
@@ -77,9 +80,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     // 导航转向什么时候上 HUD。只在 iAP2 的线程上用
-    private val hud = HudFeed(Car)
-    private val settled = Runnable { tunnel?.let(::guide) }
-    private val lead = IntArray(4)
+    private var guide: Guide? = null
 
     // 界面要的昼夜，只在主线程用。界面比投屏服务先好，那时 [air] 还没有，先记着
     private var night = false
@@ -130,6 +131,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         }
         identity = id
         Bluetooth.proceed()
+        Wired.proceed()
         // Opus 用不了不影响别的：只是通话和 Siri 的声音会留在手机上
         Opus.load(app.filesDir)?.let { Logs.warn("Opus 用不了：$it") }
         // 用不了不影响别的：音乐改走系统的解码器，只是多占处理器
@@ -144,8 +146,6 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         }
         serve(a)
         Logs.core("投屏已就绪，端口 $PORT，设备号 ${id.deviceId}，车型 ${Car.model}")
-        // 证书先读出来留着（要半秒多），手机连上来的时候就不用等
-        Chip.warm()
         a.prepare()
     }
 
@@ -178,14 +178,17 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** iAP2 会话要用的那一套参数。投屏还没准备好时是 null。 */
     internal fun iap(tunnel: Boolean): Iap2Session.Config? = identity?.let { iapConfig(it, tunnel) }
 
-    private fun iapConfig(id: Identity, tunnel: Boolean): Iap2Session.Config {
+    /** 有线那条 iAP2 的参数。[usb] 是网络接口的编号，[ipv6] 是车机在 USB 网卡上的地址。 */
+    internal fun iapWired(usb: Int, ipv6: String): Iap2Session.Config? = identity?.let { iapConfig(it, false, usb, ipv6) }
+
+    private fun iapConfig(id: Identity, tunnel: Boolean, usb: Int = -1, ipv6: String = ""): Iap2Session.Config {
         val mac = ByteArray(6)
         val parts = bluetooth.split(':')
         if (parts.size == 6) for (i in 0 until 6) mac[i] = (parts[i].toIntOrNull(16) ?: 0).toByte()
         return Iap2Session.Config(
             Link.CAR_NAME, "Camry", "Toyota", Build.SERIAL ?: "", BuildConfig.VERSION_NAME, Car.model, mac,
             Hotspot.ssid(), Hotspot.passphrase(), Hotspot.channel(Prefs[Prefs.BAND] == 0), Hotspot.ADDRESS, PORT,
-            id.deviceId, id.publicHex, tunnel,
+            id.deviceId, id.publicHex, tunnel, usb, ipv6,
         )
     }
 
@@ -290,8 +293,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         if (call != Iap2Session.NO_CALL) Logs.core("有电话时按了别的键：$code")
     }
 
-    fun disconnect() {
-        air?.disconnect("手动断开连接")
+    fun disconnect(why: String = "手动断开连接") {
+        air?.disconnect(why)
     }
 
     // ---------------------------------------------------------------- 配对记录
@@ -307,6 +310,11 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     override fun log(msg: String) = Logs.core(msg)
 
+    /** 有线时蓝牙那头没有手机的名字，从这里知道。 */
+    override fun onPhone(name: String) {
+        main.post { if (Session.wired && name.isNotEmpty()) Session.found(name, SystemClock.uptimeMillis()) }
+    }
+
     override fun onSession(phone: String) {
         Bluetooth.joined()
         Video.begin()
@@ -314,12 +322,12 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         t.start()
         synchronized(this) {
             iapThread = t
-            iap = Handler(t.looper)
+            iap = Handler(t.looper).also { guide = Guide(it) }
         }
         main.post {
             val now = SystemClock.uptimeMillis()
             // 正常是蓝牙那一头先开始计时；没有的话从这里算起
-            if (Session.state != Session.CONNECTING) Session.begin("iPhone", now)
+            if (Session.state != Session.CONNECTING) Session.begin("iPhone", now, Wired.running)
             Session.reach(2, now)
             Logs.core("手机 $phone 连上了投屏")
             sentTitle = ""
@@ -330,6 +338,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             // 曲目可能比这一步先到：改好以后再发一遍，仪表才会重画
             Meter.cast(true) { trackAgain() }
         }
+        Wired.replay()      // 要在上面那段后面：它会把曲目清空
     }
 
     override fun onRecord() = Logs.v { "手机开始送画面" }
@@ -364,19 +373,20 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     override fun onSessionEnd(reason: String) {
         val t: HandlerThread?
         val h: Handler?
+        val g: Guide?
         synchronized(this) {
             t = iapThread
             h = iap
+            g = guide
+            guide = null
             iapThread = null
             iap = null
         }
         h?.post {
             tunnel?.close()
             tunnel = null
-            h.removeCallbacks(settled)
             call = Iap2Session.NO_CALL
-            hud.stop("投屏断了")
-            Car.compass(false)
+            g?.stop()
         }
         t?.quitSafely()
         Audio.end()
@@ -392,6 +402,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             // 先把名字和图标改回去再清，仪表才会用原来的重画。这中间又连上、已经有新曲目的话就不清了
             Meter.cast(false) { if (sentTitle.isNotEmpty()) trackAgain() else if (wrote) Car.sendTrack("", "", "", null) }
             if (Session.state == Session.CONNECTING) {
+                // 刚换成有线，断的是让开的那次无线
+                if (Session.wired && Session.stage < 3) return@post
                 Session.fail("投屏连接断了", reason, SystemClock.uptimeMillis())
             } else {
                 Session.end()
@@ -504,19 +516,13 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     override fun onRoute(s: Iap2Session) {
         Logs.v { "导航：${if (s.routeActive) "状态 ${s.routeState}，第 ${s.step} 个，动作 ${s.maneuver}，${s.distance} 米，${s.road}" else "结束（状态 ${s.routeState}${if (s.routeNamed) "" else "，没有导航软件"}）"}" }
-        guide(s)
-    }
-
-    /** 把现在的转向交给 [hud]；它说要等新转向稳定的话，到时候再来一次。只在 iAP2 的线程上调。 */
-    private fun guide(s: Iap2Session) {
-        for (i in lead.indices) lead[i] = Prefs[Prefs.LEAD[i]]
-        // 取不到车速时按设置里的默认车速算
-        val speed = Car.speed.let { if (it >= 0) it else Prefs.SPEEDS[Prefs[Prefs.SPEED].coerceIn(0, 2)] }
-        val wait = hud.update(s.routeActive && Prefs.on(Prefs.HUD), s.step, s.maneuver, s.distance, s.road, speed, lead, SystemClock.uptimeMillis(), Prefs.on(Prefs.HUD_ALWAYS))
-        Car.compass(s.routeActive && Prefs.on(Prefs.COMPASS))
-        val h = iap ?: return
-        h.removeCallbacks(settled)
-        if (wait > 0) h.postDelayed(settled, wait)
+        // 有线的那条 iAP2 在它自己的线程上，[guide] 只在这边的线程上用
+        val on = s.routeActive
+        val step = s.step
+        val maneuver = s.maneuver
+        val distance = s.distance
+        val road = s.road
+        iap?.post { guide?.update(on, step, maneuver, distance, road) }
     }
 
     override fun onClosed(reason: String) {

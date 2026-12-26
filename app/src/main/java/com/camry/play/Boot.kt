@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * 原厂桌面在上电 1 秒时也请求到前面来，要等警告画面摆好才轮到它，实测是我们收到通知后 1.1 秒多一点。
  * 所以先让它这一次叫不出来（[FlowPage.hold]），再打开我们的界面，几秒后还原；桌面本来就在我们下面，按桌面键照常回去。
- * 没挡成就等它出来以后再打开，不然会被它盖住。连接不等这个：热点和蓝牙在进程起来时就开始了，见 [App]。
+ * 没挡成就等它出来以后再打开，不然会被它盖住。连接不等这个：热点、蓝牙、有线在进程起来时就开始了，见 [App]。
  */
 class Boot : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -31,6 +31,7 @@ class Boot : BroadcastReceiver() {
         openedAt = SystemClock.elapsedRealtime()
         home = false
         val app = context.applicationContext
+        Wired.check(app)
         val main = Handler(Looper.getMainLooper())
         // 开关在「调试」页上：不带那一页的安装包里它关不掉，所以不认
         if (BuildConfig.DEBUG_PAGE && Prefs.on(Prefs.BOOT_ADB)) main.postDelayed(::openAdb, ADB_MS)
@@ -54,11 +55,14 @@ class Boot : BroadcastReceiver() {
         /** 刚上电时车机最忙，热点约 7 秒才起来，出画面约 11 秒（真断电实测）：等这么久再把口子切到 adb，只切一次。 */
         internal const val ADB_MS = 15_000L
 
-        /** 重启后 USB 口会回到接 U 盘、手机，电脑连不上，所以替用户切过去。 */
-        private fun openAdb() = Thread({
-            val why = adb()
-            if (why == null) Logs.core("上电后已把 USB 口切到 adb") else Logs.warn("上电后没能打开 adb：$why")
-        }, "adb").start()
+        /** 重启后 USB 口会回到接 U 盘、手机，电脑连不上，所以替用户切过去。有线正用着就不切：切过去手机就断了。 */
+        private fun openAdb() {
+            if (Wired.busy) return Logs.core("正在用有线，上电后不切 adb")
+            Thread({
+                val why = adb()
+                if (why == null) Logs.core("上电后已把 USB 口切到 adb") else Logs.warn("上电后没能打开 adb：$why")
+            }, "adb").start()
+        }
 
         /** 两条通知隔这么久以内算同一次上电。 */
         private const val SAME_MS = 60_000L

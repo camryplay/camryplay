@@ -10,9 +10,9 @@
  *   restore  只还原。
  *
  * 和 app 之间是 wired.sock。这边发过去的是一帧一帧的：类型 1 字节、长度 2 字节（低位在前）、内容。
- *   L 一行日志，※ 开头的给用户看（竖线前是结论，后面是接下来怎么做）；P 走到第几步；N 网卡名和我们的 IPv6 地址；G 投屏的手机走了；H 还原好了，iPhone 还插着（1）没有（0）；E 手机认出（1）或放开（0）了设备；I 手机发来的 iAP2 字节。
+ *   L 一行日志，※ 开头的给用户看（竖线前是结论，后面是接下来怎么做）；P 走到第几步；N 网卡名和我们的 IPv6 地址；R 可以把投屏入口给手机了；G 投屏的手机走了；H 还原好了，iPhone 还插着（1）没有（0）；E 手机认出（1）或放开（0）了设备；I 手机发来的 iAP2 字节。
  * app 发过来的全是要给手机的 iAP2 字节。连接一断就还原退出。
- * 每一步先写进 wired.log（写到存储才往下走，车机突然重启也看得到停在哪），内核日志存进 wired-kmsg.log。
+ * 每一步先写进 wired.log（写到存储才往下走，车机突然重启也看得到停在哪；只有 auto 切换的那几秒例外，见 lazy），内核日志存进 wired-kmsg.log。
  * 只写 configfs、GPIO、防火墙这些运行状态，重启即消失。
  */
 #if defined(__linux__)
@@ -36,6 +36,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
@@ -51,6 +52,7 @@
 #define C G "/configs/b.1"
 #define OURS G "/functions/ffs.camry"
 #define NCM G "/functions/ncm.camry"
+#define NIC "ncm1" /* 我们的网卡，和热点的 bcm1 一个叫法。不用内核起的 usb0：4G 网卡上电时来得比我们晚，原厂的防火墙和拨号程序都写死它叫 usb0 */
 #define STOCK G "/UDC"
 #define UDC "ci_hdrc.0"
 #define DRIVER "/sys/bus/platform/drivers/ci_hdrc"
@@ -63,12 +65,16 @@
 static int file = -1, app = -1, ep0 = -1, epin = -1, epout = -1;
 static char mnt[200];
 static volatile int stop, quit, enabled;
+static volatile long woke; /* 对方什么时候启用的 */
 static volatile int iphone; /* 对方按 iAP2 回话了：是 iPhone。电脑也会启用我们的设备，但不会回这个 */
 static volatile int drops; /* 手机掉线的次数 */
 static int shaky; /* 掉得太多，不等了：app 会从头再来 */
 static pthread_t threads[3];
 static pthread_mutex_t sending = PTHREAD_MUTEX_INITIALIZER;
-static char nic[IFNAMSIZ]; /* NCM 网卡的名字，防火墙和路由弄好了才有 */
+static pthread_t opening; /* 正在放行网卡的线程（let_in） */
+static int opened;        /* 起了这个线程，还没撤掉放行 */
+static int waited;        /* 已经等它做完了 */
+static int let;           /* 放行弄好了没有 */
 static int started;
 static int keep; /* 切成从机后还能重新打开供电几次；次数用完就是真有问题（过流），不再硬开 */
 
@@ -91,6 +97,12 @@ static void frame(char type, const void *data, int n) {
     pthread_mutex_unlock(&sending);
 }
 
+/*
+ * 日志先不等写到存储，切换那几秒用：台架实测写 12 行，平时 38 毫秒，存储忙时 557 毫秒，刚上电就是后一种；不等是 0.2 毫秒。
+ * 之后第一行平常的日志会把它们一起写下去。助手自己崩了不会丢，车机这时突然重启才会。
+ */
+static volatile int lazy;
+
 static void say(const char *f, ...) {
     char b[600];
     int n = snprintf(b, sizeof b, "%ld ", ms() - t0);
@@ -101,7 +113,15 @@ static void say(const char *f, ...) {
     if (n > (int)sizeof b - 2) n = sizeof b - 2;
     frame('L', b, n);
     b[n++] = '\n';
-    if (file >= 0 && write(file, b, n) < 0) stop = 1;
+    if (file >= 0 && (write(file, b, n) < 0 || (!lazy && fdatasync(file) < 0))) stop = 1;
+}
+
+/*
+ * 从请手机当主机到亮出设备，手机只等 0.43 秒左右（见 attach），这一段要赶。
+ * 优先级提到最高，只对调用的线程有效。
+ */
+static void hurry(int on) {
+    setpriority(PRIO_PROCESS, 0, on ? -20 : 0);
 }
 
 static int put(const char *path, const char *v) {
@@ -183,6 +203,7 @@ static volatile int switched;
 static void *guard(void *x) {
     for (int i = 0; i < 120 && !switched; i++) usleep(100000);
     if (!switched) {
+        lazy = 0;
         stacks();
         usleep(1000000);
         say("※ USB 口卡住了|原因已经记下。拔掉手机，断电重启");
@@ -288,12 +309,13 @@ static void *events(void *x) {
             char on = e.type == FUNCTIONFS_ENABLE;
             if (enabled && !on) {
                 char q[96], rx[16], tx[16];
-                snprintf(q, sizeof q, "/sys/class/net/%s/statistics/rx_packets", nic);
+                snprintf(q, sizeof q, "/sys/class/net/" NIC "/statistics/rx_packets");
                 get(q, rx, sizeof rx);
-                snprintf(q, sizeof q, "/sys/class/net/%s/statistics/tx_packets", nic);
+                snprintf(q, sizeof q, "/sys/class/net/" NIC "/statistics/tx_packets");
                 get(q, tx, sizeof tx);
                 say("第 %d 次掉线，网卡累计收 %s 发 %s", ++drops, rx, tx);
             }
+            if (on) woke = ms();
             enabled = on;
             frame('E', &on, 1);
         }
@@ -372,10 +394,13 @@ static void release(void) {
     if (bound) must(STOCK, "none");
 }
 
+static void let_us_in(void);
+
 static int build(void) {
     char p[256];
     quit = 0;
     drops = 0;
+    let_us_in();
     say("> 建功能");
     if (mkdir(OURS, 0755) < 0 || mkdir(NCM, 0755) < 0) return say("建功能失败：%s", strerror(errno)), 0;
     say("> 摘 adb 的链接");
@@ -444,39 +469,79 @@ static int bind_ours(void) {
 
 /*
  * 车机的防火墙默认全拦，放行我们的网卡；登记成本地网络，不然回给手机的包会被送去 4G。都和热点一样，只是有线只用 IPv6。
- * 网卡绑到控制器上以后才有名字。地址是内核按网卡的 MAC 生成的，网卡接通以后才有，但现在就算得出来，先告诉 app：手机可能要先知道它才启用网卡。
+ * 规则加在最外层的 INPUT、OUTPUT，不加在原厂的 CARNET_IN、CARNET_OUT：每次上电原厂都会清空那两条链再重填，要好几秒，
+ * 正好和我们撞上，规则没了手机就连到一半没下文（2026-12-27 实车两次，台架证实会清、外层的留得住）。
+ * 只认名字，网卡还没建也能加，所以一发现手机就在旁边先做，不占切换的时间：刚上电时这几条命令要一两秒。
+ */
+static void *let_in(void *x) {
+    long from = ms();
+    int e = system("( ip6tables -w -I INPUT 1 -i " NIC " -j ACCEPT && ip6tables -w -I OUTPUT 1 -o " NIC " -j ACCEPT ) > /dev/null 2>&1");
+    long mid = ms();
+    int f = system("ndc network interface add local " NIC " > /dev/null 2>&1");
+    let = !e && !f;
+    say("放行网卡%s：防火墙 %ld 毫秒，登记 %ld 毫秒", let ? "" : "没弄好", mid - from, ms() - mid);
+    return x;
+}
+
+/* 开始放行。已经开始了的不再来。 */
+static void let_us_in(void) {
+    if (opened) return;
+    let = waited = 0;
+    opened = !pthread_create(&opening, 0, let_in, 0);
+}
+
+static void opened_up(void) {
+    if (opened && !waited) pthread_join(opening, 0);
+    waited = 1;
+}
+
+/* 改名（要在接通之前）、接通。 */
+static int link_up(const char *was) {
+    struct ifreq r = {0};
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), e;
+    snprintf(r.ifr_name, IFNAMSIZ, "%s", was);
+    snprintf(r.ifr_newname, IFNAMSIZ, "%s", NIC);
+    e = strcmp(was, NIC) && ioctl(s, SIOCSIFNAME, &r) < 0;
+    snprintf(r.ifr_name, IFNAMSIZ, "%s", NIC);
+    e = e || ioctl(s, SIOCGIFFLAGS, &r) < 0;
+    r.ifr_flags |= IFF_UP;
+    e = e || ioctl(s, SIOCSIFFLAGS, &r) < 0;
+    if (e) say("网卡 %s 接不通：%s", was, strerror(errno));
+    close(s);
+    return !e;
+}
+
+/*
+ * 网卡绑到控制器上以后才有。地址是内核按网卡的 MAC 生成的，网卡接通以后才有，但现在就算得出来，先告诉 app：手机可能要先知道它才启用网卡。
  */
 static int net_up(void) {
-    char c[700], mac[32], tell[100];
+    char was[IFNAMSIZ], mac[32], tell[100];
     unsigned m[6];
-    get(NCM "/ifname", nic, sizeof nic);
+    long from = ms();
+    get(NCM "/ifname", was, sizeof was);
     get(NCM "/dev_addr", mac, sizeof mac);
-    if (!nic[0] || strspn(nic, "abcdefghijklmnopqrstuvwxyz0123456789") != strlen(nic) ||
-        sscanf(mac, "%x:%x:%x:%x:%x:%x", m, m + 1, m + 2, m + 3, m + 4, m + 5) != 6) {
-        nic[0] = 0;
-        return say("网卡没建出来"), 0;
-    }
-    int n = snprintf(tell, sizeof tell, "%s fe80::%x:%xff:fe%02x:%x", nic, (m[0] ^ 2) << 8 | m[1], m[2], m[3], m[4] << 8 | m[5]);
+    if (!was[0] || sscanf(mac, "%x:%x:%x:%x:%x:%x", m, m + 1, m + 2, m + 3, m + 4, m + 5) != 6) return say("网卡没建出来"), 0;
+    int n = snprintf(tell, sizeof tell, NIC " fe80::%x:%xff:fe%02x:%x", (m[0] ^ 2) << 8 | m[1], m[2], m[3], m[4] << 8 | m[5]);
     frame('N', tell, n);
+    if (!link_up(was)) return 0;
+    long up = ms();
     /*
      * 路由不能用 ndc 加：热点开着时 bcm1 已经有一条同样的 fe80::/64，ndc 碰到同样的就不加，还不报错，
      * 车机就收得到手机、回不出去。直接加进本地网络那张表（97），优先级错开一位；网卡没了它自己消失。
      */
-    snprintf(c, sizeof c, "( ip6tables -w -I CARNET_IN 1 -i %s -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o %s -j ACCEPT && "
-             "ndc network interface add local %s && ifconfig %s up && ip -6 route add fe80::/64 dev %s table 97 metric 1025 ) > /dev/null 2>&1", nic, nic, nic, nic, nic);
-    int e = system(c);
-    say("网卡 %s %s", nic, e ? "没弄好" : "好了");
+    int e = system("ip -6 route add fe80::/64 dev " NIC " table 97 metric 1025 > /dev/null 2>&1");
+    long way = ms();
+    opened_up();
+    say("网卡 %s %s：接通 %ld 毫秒，路由 %ld 毫秒，等放行 %ld 毫秒", was, e || !let ? "没弄好" : "好了", up - from, way - up, ms() - way);
     say("地址 %s", tell);
-    return !e;
+    return !e && let;
 }
 
 static void net_down(void) {
-    char c[500];
-    if (!nic[0]) return;
-    snprintf(c, sizeof c, "( ip6tables -w -D CARNET_IN -i %s -j ACCEPT; ip6tables -w -D CARNET_OUT -o %s -j ACCEPT; "
-             "ndc network interface remove local %s; ifconfig %s down ) > /dev/null 2>&1", nic, nic, nic, nic);
-    system(c);
-    nic[0] = 0;
+    opened_up();
+    opened = let = 0;
+    system("( ip6tables -w -D INPUT -i " NIC " -j ACCEPT; ip6tables -w -D OUTPUT -o " NIC " -j ACCEPT; "
+           "ndc network interface remove local " NIC "; ifconfig " NIC " down ) > /dev/null 2>&1");
 }
 
 static void drop(void);
@@ -517,18 +582,30 @@ static void ohms(uint32_t v) {
  * 返回 1 是启用了，0 是没有，-1 是没弄起来。
  */
 static int attach(void) {
-    if (!reload("1")) return say("口子没切成从机"), -1;
-    ohms(3); /* 只在 Lightning 口的手机上测过，USB-C 的先一样用 */
-    if (!bind_ours()) return -1;
+    int ok = reload("1");
+    if (ok) ohms(3); /* 只在 Lightning 口的手机上测过，USB-C 的先一样用 */
+    int up = ok && bind_ours();
+    hurry(0);
+    if (!ok) say("口子没切成从机");
+    if (!up) return -1;
     if (left) say("手机离开后 %ld 毫秒亮出设备", ms() - left);
     char v[8];
     get(VBUS, v, sizeof v);
     keep = v[0] == '1' ? 3 : 0; /* 接着电脑时本来就不供电，不能打开 */
     if (!net_up()) return -1;
     step(3);
-    for (long end = ms() + 2000; !stop && ms() < end && !enabled;) rest(50);
+    long up_at = ms();
+    for (long end = up_at + 2000; !stop && ms() < end && !enabled;) rest(50);
     /* 刚接上时手机可能断开又连上几下，中间断了不算；app 每秒发一次开场，等它按 iAP2 回 */
     int on = enabled;
+    /*
+     * app 等到 R 才把投屏入口给手机。网卡好了、手机也启用了，再等 0.6 秒：网卡刚好就给，手机连一次没成就不再来
+     * （2026-12-27 实车，只隔 5 毫秒；成的几次隔 0.30～0.64 秒；改成 0.3 秒试过，连不上）。平时这会儿还在鉴权，不耽误。
+     */
+    if (on) {
+        for (long end = (woke > up_at ? woke : up_at) + 600; !stop && ms() < end;) rest(50);
+        frame('R', "", 0);
+    }
     for (long end = ms() + 4000; on && !stop && ms() < end && !iphone;) rest(50);
     return on;
 }
@@ -565,8 +642,6 @@ static void hold(void) {
 static void drop(void) {
     char t[64];
     ohms(6);
-    if (!nic[0]) get(NCM "/ifname", nic, sizeof nic); /* 上一个进程崩了，替它收 */
-    if (strspn(nic, "abcdefghijklmnopqrstuvwxyz0123456789") != strlen(nic)) nic[0] = 0;
     net_down();
     get(G "/UDC", t, sizeof t);
     if (t[0]) put(G "/UDC", "none");
@@ -675,6 +750,7 @@ static int ask(void) {
             }
         }
         if (!e) {
+            hurry(1);
             e = control(fd, 0x40, 0x51, 1, 0, 0);
             say("请求切成主机：%s", e ? strerror(-e) : "手机答应了");
         }
@@ -710,6 +786,7 @@ static int phone(void) {
     if (!d.direct) return say("※ 没用有线|iPhone 接在集线器上，直接插车机才行"), 0;
     say("※ 正在切换|大约 4 秒，先不要拔手机");
     step(1);
+    let_us_in();
     rest(200); /* 让车机和手机都稳定下来；手机还没准备好的话，会隔 0.3 秒再问 */
     int asked = 0, seen = 0;
     for (int i = 1; !stop && ask(); i++) {
@@ -724,6 +801,7 @@ static int phone(void) {
         if (attach() > 0 && !iphone) say("手机启用了设备，但不按 iAP2 回话");
         seen = iphone;
         if (seen) {
+            lazy = 0;
             say("※ 正在连接 CarPlay|手机已经认出车机");
             hold();
             frame('G', "", 0);
@@ -733,8 +811,9 @@ static int phone(void) {
         say("※ 正在再试一次|手机没有反应，不用拔线");
         if (!replug()) break;
     }
-    keep = 0;
+    keep = lazy = 0;
     if (!access(OURS, F_OK)) drop();
+    else if (opened) net_down(); /* 没切成，提前加的放行撤掉 */
     if (seen) say("※ %s", shaky ? "连接不稳|一直掉线，重新插一下" : "已断开|");
     else say("※ %s|重新插一下再试", !asked ? "这台设备不能用有线" : "手机没认出车机");
     return seen ? 1 : touched ? 2 : 0;
@@ -744,12 +823,14 @@ static int phone(void) {
 static void back(pid_t child) {
     int st = 0;
     struct dev d;
+    lazy = 0;
     while (waitpid(child, &st, 0) < 0 && errno == EINTR);
     int r = WIFEXITED(st) ? WEXITSTATUS(st) : 2;
     if (!WIFEXITED(st)) say("※ 有线助手崩了|信号 %d", WTERMSIG(st));
     if (access(DRIVER "/" UDC, F_OK)) must(DRIVER "/bind", UDC); /* 死在卸和装之间了 */
     int torn = !access(OURS, F_OK) || !access(NCM, F_OK) || access(C "/f1", F_OK);
     if (torn) drop();
+    else if (!WIFEXITED(st)) net_down();
     if (torn || r) { /* 没动过的不碰 */
         /* 线没拔的话手机还当着主机，两头都是主机就谁也认不到谁。断一下电，它当成拔了线，才变回来 */
         must(VBUS, "0");
@@ -779,7 +860,8 @@ int main(int argc, char **argv) {
         flock(open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600), LOCK_EX);
         snprintf(path, sizeof path, "%s/wired.log", argv[2]);
     }
-    file = open(path, O_WRONLY | O_CREAT | O_APPEND | O_SYNC | O_CLOEXEC | (automatic ? O_TRUNC : 0), 0644);
+    file = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | (automatic ? O_TRUNC : 0), 0644);
+    lazy = automatic;
     fchmod(file, 0644); /* 不受 umask 影响，app 自己要能读 */
     say("==== %s", argv[1]);
     if (!strcmp(argv[1], "restore")) {

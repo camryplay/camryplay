@@ -45,13 +45,13 @@ fun phonesSheet(a: MainActivity): View {
         r.add(a.icon(R.drawable.ic_phone), 30, 30)
         val t = a.col()
         t.add(a.label(p.name, 24, weight = 500))
-        t.add(a.label(if (current) "无线 · 已连接" else used(p), 20, c.mu))
+        t.add(a.label(if (current) (if (Session.wired) "有线 · 已连接" else "无线 · 已连接") else used(p), 20, c.mu))
         r.add(t, 0, WRAP, 1f)
         if (current) {
             r.add(a.label("当前", 20, c.selTx, 600), mr = 16)
         } else {
             r.add(a.btn("连接", 0, Btn.CTL2) {
-                Link.connect(p)
+                Link.connect(a, p)
                 a.closeOverlay()
             }, WRAP, 56)
         }
@@ -171,7 +171,7 @@ fun exportSheet(a: MainActivity): View {
     foot.add(a.btn("完成", 0, Btn.PRI) { a.closeOverlay() }, WRAP, 64).setPadding(a.dp(48), 0, a.dp(48), 0)
     body.add(foot, MATCH, WRAP, mt = 28)
     // 无线投着屏的手机一定在热点上，不用等查完再换
-    show(Session.state == Session.CONNECTED)
+    show(Session.state == Session.CONNECTED && !Session.wired)
     body.whileAttached({
         Hotspot.onChange = look
         look.run()

@@ -58,7 +58,7 @@ fun connectPage(a: MainActivity): Page {
         val s = Session
         val known = Session.total(s.prev) > 0
         // 手机名放后面：连接中途才知道真名，放前面换名字时整行会跳
-        sub.text = if (s.state == Session.IDLE) "无线 CarPlay" else "无线 CarPlay · " + s.phone
+        sub.text = if (s.state == Session.IDLE) "CarPlay" else (if (s.wired) "有线 CarPlay · " else "无线 CarPlay · ") + s.phone
         title.text = TITLES[s.state]
         extra.removeAllViews()
         bottom.removeAllViews()
@@ -74,12 +74,12 @@ fun connectPage(a: MainActivity): Page {
         }
         when (s.state) {
             Session.IDLE -> {
-                rLabel.text = "上次用时"
+                rLabel.text = if (s.wired) "上次有线用时" else "上次无线用时"
                 rValue.text = seconds(Session.total(s.prev))
                 if (!known) right.visibility = View.GONE
-                extra.put(a.label(if (mode.isEmpty()) "打开手机蓝牙并靠近车机，会自动连接" else "车机的 Wi-Fi 设成了「$mode」，上电后热点会被关掉", 22, c.mu), WRAP, WRAP, mt = 28)
+                extra.put(a.label(if (mode.isEmpty()) "插上 iPhone 或打开手机蓝牙靠近车机，会自动连接" else "车机的 Wi-Fi 设成了「$mode」，上电后热点会被关掉", 22, c.mu), WRAP, WRAP, mt = 28)
                 fix()
-                bottom.add(a.btn("连接", 0, Btn.PRI) { Link.retry() }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
+                bottom.add(a.btn("连接", 0, Btn.PRI) { Link.retry(a) }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
             }
             Session.CONNECTING -> {
                 rLabel.text = "已用时"
@@ -98,7 +98,7 @@ fun connectPage(a: MainActivity): Page {
                 extra.put(e, WRAP, WRAP, mt = 24)
                 bottom.add(a.btn("查看日志", R.drawable.ic_log) { a.show(MainActivity.LOG_PAGE) }, WRAP, 64)
                 fix()
-                bottom.add(a.btn("重试", 0, Btn.PRI) { Link.retry() }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
+                bottom.add(a.btn("重试", 0, Btn.PRI) { Link.retry(a) }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
             }
             else -> {
                 rLabel.text = "连接用时"
@@ -218,6 +218,7 @@ fun basePage(a: MainActivity): Page = Page(a.col().apply {
     setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT), h = h)
     setting("断开蓝牙", "投屏时手机蓝牙连回来就再断开", a.toggle(Prefs.STAY_CUT), h = h)
     setting("热点频段", "5 GHz 更快，重连生效", a.choice(Prefs.BAND, arrayOf("5 GHz", "2.4 GHz")), h = h)
+    setting("有线连接", "插上 iPhone 时走有线；无线投屏时只充电", a.toggle(Prefs.WIRED), h = h)
     setting("拦截 MODE", "投屏时 MODE 键不切音源", a.toggle(Prefs.BLOCK_MODE), h = h)
     setting("停用车机语音", "省处理器；卸载前先关", a.toggle(Prefs.NO_SPEECH), h = h)
     setting("停用爱趣听", "省处理器；卸载前先关", a.toggle(Prefs.NO_FLOW), h = h)

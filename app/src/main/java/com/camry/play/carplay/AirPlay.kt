@@ -38,6 +38,9 @@ class AirPlay(
         /** 手机过了握手，会话开始。 */
         fun onSession(phone: String)
 
+        /** 手机报了自己的名字。 */
+        fun onPhone(name: String) {}
+
         /** 手机说可以开始了（RECORD）。 */
         fun onRecord()
 
@@ -436,6 +439,7 @@ class AirPlay(
 
         private fun setupSession(p: Map<*, *>): Map<String, Any?> {
             host.log("手机：${p["name"]} ${p["model"]} iOS ${p["osVersion"]}")
+            host.onPhone(p["name"] as? String ?: "")
             val events = own(ServerSocket(0, 1))
             val timing = own(DatagramSocket())
             thread("airplay-event") { serveEvents(events) }

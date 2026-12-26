@@ -7,7 +7,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
-        Prefs.loadTimes(Session.prev)
+        Session.load()
         Logs.verbose = Prefs.on(Prefs.DEBUG)
         Logs.start(File(filesDir, "logs"))
         Logs.core("CamryPlay ${BuildConfig.VERSION_NAME} 启动")
@@ -17,6 +17,7 @@ class App : Application() {
         Meter.start(this)
         FlowPage.start(this)
         Cast.start(this)
+        Wired.watch(this)       // 排在热点前面：插着 iPhone 的话热点要让它，见 [Wired.connecting]
         Hotspot.start(this)
         Bluetooth.start(this)
         SimPage.start()

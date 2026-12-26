@@ -21,13 +21,17 @@ internal object Chip {
     private const val ALLOW = "chmod 666 /dev/i2c-1"
     private lateinit var app: Context
 
-    /** app 启动时在主线程调一次。 */
+    /**
+     * app 启动时在主线程调一次。不等投屏准备好，自己先热起来：刚上电时要 1 秒，插着 iPhone 的话鉴权会来得比它早，
+     * 要等它（2026-12-27 实车，晚了 0.6 秒）。
+     */
     fun start(context: Context) {
         app = context.applicationContext
+        Thread({ warm() }, "chip").start()
     }
 
-    /** 启动时在后台调：打开节点，把证书先读出来留着，连接的时候就不用等。 */
-    fun warm() {
+    /** 打开节点，把证书先读出来留着，连接的时候就不用等。 */
+    private fun warm() {
         val t = SystemClock.uptimeMillis()
         val problem = open() ?: if (!mfi.probe()) "芯片没有应答" else if (mfi.certificate() == null) "读不出证书" else null
         if (problem != null) Logs.warn("鉴权芯片用不了：$problem")

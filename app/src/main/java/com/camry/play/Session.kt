@@ -3,6 +3,7 @@ package com.camry.play
 /**
  * 连接状态和四段用时。只在主线程读写；连接代码在别的线程里拿到结果后投递到主线程再调这里。
  * 四段是：蓝牙（iAP2 链路建立）、鉴权、Wi-Fi（手机入网）、画面（首帧）。
+ * 有线时第一段是切换 USB（到 iAP2 链路建立），第三段是手机从 USB 网卡连上来。
  */
 object Session {
     const val IDLE = 0
@@ -16,6 +17,10 @@ object Session {
     var phone = ""
         private set
 
+    /** 这一次（没连着时是上一次）走的是有线。 */
+    var wired = false
+        private set
+
     /** 正在进行的阶段；失败时是停在哪一段。 */
     var stage = 0
         private set
@@ -27,8 +32,11 @@ object Session {
     /** 这一次各段用时（毫秒）。连接中只有前 [stage] 段有值。 */
     val ms = IntArray(STAGES)
 
-    /** 上一次完整连接的各段用时。全是 0 表示还没有过。 */
-    val prev = IntArray(STAGES)
+    private val last = arrayOf(IntArray(STAGES), IntArray(STAGES))
+
+    /** 上一次完整连接的各段用时，有线和无线各记各的。全是 0 表示还没有过。 */
+    val prev: IntArray
+        get() = last[if (wired) 1 else 0]
 
     var startedAt = 0L
         private set
@@ -46,6 +54,12 @@ object Session {
     private var complete = false
     private val listeners = ArrayList<Runnable>()
 
+    /** app 启动时读回上次存的。 */
+    fun load() {
+        for (i in last.indices) Prefs.loadTimes(last[i], i == 1)
+        wired = Prefs.lastWired
+    }
+
     fun listen(l: Runnable) {
         listeners.add(l)
     }
@@ -57,9 +71,10 @@ object Session {
     fun total(a: IntArray): Int = a[0] + a[1] + a[2] + a[3]
 
     /** 发现手机，开始连接。[now] 用开机以来的毫秒数。 */
-    fun begin(phone: String, now: Long) {
+    fun begin(phone: String, now: Long, wired: Boolean = false) {
         keep()
         this.phone = phone
+        this.wired = wired
         state = CONNECTING
         stage = 0
         ms.fill(0)
@@ -95,7 +110,7 @@ object Session {
             state = CONNECTED
             complete = true
             // 这时就存：投着屏车机断电、app 被关是常事，等断开再存就存不上，下次还按很早以前的排
-            Prefs.saveTimes(ms)
+            Prefs.saveTimes(ms, wired)
         } else {
             stage++
         }
