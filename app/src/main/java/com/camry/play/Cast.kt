@@ -99,6 +99,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     private var sentAlbum = ""
     private val lyrics = Lyrics()
     private var singing = false
+    private var astray = false
 
     /** app 启动时在主线程调一次。 */
     fun start(context: Context) {
@@ -314,6 +315,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             sentArtist = ""
             sentAlbum = ""
             lyrics.join()
+            astray = false
             // 曲目可能比这一步先到：改好以后再发一遍，仪表才会重画
             Meter.cast(true) { trackAgain() }
             FlowPage.cast(true)
@@ -433,6 +435,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         val artist = s.artist
         val album = s.album
         val duration = s.durationMs
+        val elapsed = s.elapsedMs
         val playing = s.playback == 1
         main.post {
             // 歌词一句句换的时候这两项不变，不会刷屏
@@ -440,7 +443,11 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             Car.title = title
             Car.artist = artist
             Car.album = album
-            val sings = lyrics.track(title, artist, album, duration, playing, SystemClock.uptimeMillis())
+            val sings = lyrics.track(title, artist, album, duration, playing, SystemClock.uptimeMillis(), elapsed)
+            if (lyrics.lost != astray) {
+                astray = lyrics.lost
+                Logs.core(if (astray) "重连后手机的歌词退回去了，和声音对不上，这首先只显示歌名" else "歌词又对得上声音了")
+            }
             if (sings != singing) {
                 singing = sings
                 Logs.v { if (sings) "歌名里是歌词：${lyrics.song} / ${lyrics.artist} / ${lyrics.album}" else "歌名里不是歌词" }
@@ -448,8 +455,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             // 刚连上还分不清哪项是歌手：先不发，免得仪表上错位
             if (!lyrics.sure) return@post
             // 歌名里是歌词：换回真正的歌名、歌手、专辑。开着「仪表歌词」就第一行留着歌词，
-            // 没有专辑时第三行放歌名；仪表没开第三行就照手机给的（歌词、歌名），不然看不到歌名
-            val words = sings && Prefs.on(Prefs.METER_LYRICS)
+            // 没有专辑时第三行放歌名；仪表没开第三行就照手机给的（歌词、歌名），不然看不到歌名。歌词和声音对不上的这首不放歌词
+            val words = sings && !lyrics.lost && Prefs.on(Prefs.METER_LYRICS)
             val raw = !sings || words && !Prefs.on(Prefs.METER_NAME)
             val first = if (raw || words) title else lyrics.song
             val second = if (raw) artist else lyrics.artist

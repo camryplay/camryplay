@@ -142,6 +142,68 @@ class LyricsTest {
         assertTrue(joined("我们俩", "郭顶", "微微", 3000, duration = 193_000)); assertFalse(l.on)
     }
 
+    private fun play(title: String, artist: String, album: String, now: Long, elapsed: Long, duration: Long = 243_000, playing: Boolean = true) =
+        l.track(title, artist, album, duration, playing, now, elapsed)
+
+    /** 台架实测：QQ 音乐放到 20 秒时重连。 */
+    private fun rejoined() {
+        l.join()
+        play("", "", "", 0, 0, 0, false)
+        play("望故乡", "望故乡", "", 20, 20_179, playing = false)
+        play("望故乡", "文夫", "望故乡", 600, 20_624)
+        play("望故乡", "文夫", "望故乡", 1000, 21_076)
+        assertFalse(l.lost)
+        play("望故乡", "文夫", "望故乡", 1250, 722)
+        assertTrue(l.lost)
+        assertTrue(play("望故乡 - 文夫", "望故乡", "文夫", 1260, 722))
+        assertTrue(l.lost); assertEquals("望故乡", l.song); assertEquals("文夫", l.artist)
+        play("和声：潘思贝", "望故乡", "文夫", 6000, 5_993)
+        play("监制：卢睿", "望故乡", "文夫", 12_000, 11_475)      // 差几百毫秒是手机在校准
+        assertTrue(l.lost)
+    }
+
+    @Test
+    fun lyricsThatFallBackAfterAReconnectAreLostUntilTheNextSong() {
+        rejoined()
+        // 暂停再放还是对不上
+        play("望故乡", "文夫", "望故乡", 100_000, 99_000, playing = false)
+        play("许多年后", "望故乡", "文夫", 105_000, 99_400)
+        assertTrue(l.lost)
+        // 下一首：进度先归零，歌名随后才到
+        play("许多年后", "望故乡", "文夫", 200_000, 0)
+        assertFalse(l.lost)
+        play("小小", "容祖儿", "小小", 200_010, 0, 264_000)
+        assertFalse(l.lost)
+        // 断开再连重新看
+        rejoined()
+        l.join()
+        assertFalse(l.lost)
+    }
+
+    @Test
+    fun skippingASongRightAfterJoiningIsNotLost() {
+        l.join()
+        play("望故乡", "文夫", "望故乡", 0, 60_000)
+        play("望故乡", "文夫", "望故乡", 2000, 0)
+        play("小小", "容祖儿", "小小", 2010, 0, 264_000)
+        assertFalse(l.lost)
+        // 同样长的歌，看歌名
+        l.join()
+        play("第一句", "望故乡", "文夫", 5000, 60_000)
+        play("第一句", "望故乡", "文夫", 7000, 0)
+        play("小小", "容祖儿", "小小", 7010, 0)
+        assertFalse(l.lost)
+    }
+
+    @Test
+    fun goingBackLaterIsNotLost() {
+        l.join()
+        play("望故乡", "文夫", "望故乡", 0, 60_000)
+        play("望故乡", "文夫", "望故乡", 6000, 66_000)
+        play("望故乡", "文夫", "望故乡", 7000, 10_000)
+        assertFalse(l.lost)
+    }
+
     @Test
     fun aLateDurationDoesNotMatter() {
         assertFalse(l.track("总结", "方大同", "某专辑", 0))

@@ -17,6 +17,9 @@ package com.camry.play
  * 报了正常的、换了歌，或者放了 [WAIT_MS] 都没变过（多半没开车载歌词，第一份就是正常的）。
  * 网易云连上后歌词不变，后两项会从「歌手、歌名」或「歌手/歌名、专辑」换成「歌名、歌手」，
  * 正常的歌不会这样，见到就是歌词，后一种还带着真专辑。
+ *
+ * 半首歌时重连，QQ 音乐会把进度和歌词退回前面重走，声音却接着放（2026-12-25 台架，三次都这样）：
+ * 先报对的进度，一秒左右改口。见到就把 [lost] 设上，这首歌不显示歌词，到下一首才对得回来。
  */
 internal class Lyrics {
     /** 现在歌名里放的是歌词。 */
@@ -37,6 +40,16 @@ internal class Lyrics {
     private var firstDuration = 0L
     private var since = -1L
 
+    /** 歌词和声音对不上，这首歌别显示歌词。 */
+    var lost = false; private set
+    // 连上后头一次报在放的时刻，-1 是还没有；上次报的进度
+    private var began = -1L
+    private var at = 0L
+    // 对不上的是哪首。歌名里可能已经是歌词，那真歌名就在歌手里
+    private var lostTitle = ""
+    private var lostArtist = ""
+    private var lostDuration = 0L
+
     private val songs = Array(KEEP) { "" }
     private val artists = Array(KEEP) { "" }
     private val albums = Array(KEEP) { "" }
@@ -51,11 +64,15 @@ internal class Lyrics {
         firstTitle = ""
         firstDuration = 0
         since = -1
+        lost = false
+        began = -1
+        at = 0
     }
 
-    /** 手机每次报曲目都调（播放时每秒一次）。[now] 是开机以来的毫秒数。返回 [on]。 */
-    fun track(title: String, artist: String, album: String, duration: Long, playing: Boolean = true, now: Long = 0): Boolean {
+    /** 手机每次报曲目都调（播放时每秒一次）。[now] 是开机以来的毫秒数，[elapsed] 是放到哪了。返回 [on]。 */
+    fun track(title: String, artist: String, album: String, duration: Long, playing: Boolean = true, now: Long = 0, elapsed: Long = 0): Boolean {
         find(title, artist, album, duration, playing)
+        align(title, artist, duration, playing, now, elapsed)
         if (!proven) {
             proven = on || settled(title, duration)
             if (!playing || title.isEmpty()) since = -1 else if (since < 0) since = now
@@ -68,6 +85,23 @@ internal class Lyrics {
             if (firstDuration == 0L) firstDuration = duration
         }
         return on
+    }
+
+    /** 看歌词和声音还对不对得上。刚连上时进度往回跳是对不上了；之后再往回跳是换歌、重放，又对上了。 */
+    private fun align(title: String, artist: String, duration: Long, playing: Boolean, now: Long, elapsed: Long) {
+        if (playing && began < 0) began = now
+        val back = at - elapsed >= BACK_MS
+        at = elapsed
+        if (back) {
+            lost = began >= 0 && now - began < JOIN_MS
+            lostTitle = title
+            lostArtist = artist
+            lostDuration = duration
+        } else if (lost) {
+            // 换歌那一下，进度比歌名先到：歌名跟着变了就是换歌
+            val name = if (on) song else title
+            if (duration != lostDuration || name != lostTitle && name != lostArtist) lost = false
+        }
     }
 
     /** 和连上时的第一份比：报了正常的，或者换了歌。 */
@@ -145,6 +179,8 @@ internal class Lyrics {
     private companion object {
         const val KEEP = 4
         const val WAIT_MS = 15_000L
+        const val BACK_MS = 1500L
+        const val JOIN_MS = 5000L
         val CREDITS = arrayOf("词", "曲", "作词", "作曲", "编曲", "制作人")
     }
 }
