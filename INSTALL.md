@@ -166,7 +166,7 @@ adb uninstall com.gtmc.app.fengyunyx.b819
 **2. 安装**（文件名换成你下载的那个）：
 
 ```bash
-adb install CamryPlay-0.2.10.apk
+adb install CamryPlay-0.2.11.apk
 ```
 
 两条命令都显示 `Success` 就行了。
