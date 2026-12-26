@@ -124,6 +124,8 @@
 
 ## 安装
 
+安装包在 **[Releases](https://github.com/camryplay/camryplay/releases/latest)** 下载，每个版本都带更新说明。
+
 完整步骤见 **[INSTALL.md](INSTALL.md)**，里面有备份、没有电脑时的办法、恢复原车和常见问题。大致过程：
 
 1. 在车机的原厂调试菜单里打开 adb

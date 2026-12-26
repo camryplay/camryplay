@@ -27,7 +27,7 @@
 | 双头 USB-A 数据线（公对公） | 要能传数据，只能充电的线不行 |
 | 一台电脑 | Windows、macOS、Linux 都行。没有电脑看[这里](#没有电脑用安卓手机代替) |
 | adb | 谷歌官方的 [Platform Tools](https://developer.android.com/tools/releases/platform-tools)，解压就能用 |
-| CamryPlay 安装包 | 只用本仓库发布的，或者自己编译的。别处来的可能被动过手脚 |
+| CamryPlay 安装包 | 在 [Releases](https://github.com/camryplay/camryplay/releases/latest) 下载 `CamryPlay-版本号.apk`，或者自己编译。别处来的可能被动过手脚 |
 | iPhone | 支持无线 CarPlay |
 
 下面的命令都在 Platform Tools 解压出来的文件夹里运行，备份的文件也会存在这里。Windows 的 PowerShell 和 macOS、Linux 要把 `adb` 写成 `./adb`。

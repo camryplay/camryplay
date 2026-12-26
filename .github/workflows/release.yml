@@ -1,0 +1,94 @@
+# 推送 main 时，找最新的版本提交（标题只有版本号，比如「0.2.12」）。没发布过就编译、签名、发布。
+name: 发布
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      commit: ${{ steps.find.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: find
+        name: 找没发布过的版本
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          line=$(git log --format='%H %s' | grep -E '^[0-9a-f]+ [0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p)
+          commit=${line% *}
+          version=${line#* }
+          if gh release view "$version" > /dev/null 2>&1; then
+            echo "$version 已经发布过"
+          else
+            echo "要发布 $version（$commit）"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: check
+    if: needs.check.outputs.version != ''
+    # 加解密的测试要用 macOS 自带的加密库
+    runs-on: macos-26
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      COMMIT: ${{ needs.check.outputs.commit }}
+      GRADLE: 9.9.1
+      GRADLE_SHA256: d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228
+      # 签名证书的指纹。换了证书，装过旧版的人就盖不上去，所以不一致就不发布
+      CERT_SHA256: 22c64e31d6342d52bcdfe8707fb0272f2737eab4610dd36b03cf1e69be423af5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+
+      - name: 核对版本号，取这一版的更新记录
+        run: |
+          grep -q "versionName = \"$VERSION\"" app/build.gradle.kts || { echo "提交标题是 $VERSION，代码里的版本号不是"; exit 1; }
+          awk -v v="$VERSION" '$1 == "##" { on = ($2 == v); next } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '^- ' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md 里没有 $VERSION"; exit 1; }
+          echo "安装和更新方法见 [INSTALL.md]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$COMMIT/INSTALL.md)。" >> "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: 跑测试，编译
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_arm64"
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" "https://services.gradle.org/distributions/gradle-$GRADLE-bin.zip"
+          echo "$GRADLE_SHA256  $RUNNER_TEMP/gradle.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/gradle-$GRADLE/bin/gradle" :app:testDebugUnitTest :app:assembleRelease --no-daemon
+
+      - name: 签名
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "仓库里没有设置 KEYSTORE"; exit 1; }
+          export JAVA_HOME="$JAVA_HOME_17_arm64"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk="$RUNNER_TEMP/CamryPlay-$VERSION.apk"
+          trap 'rm -f "$RUNNER_TEMP/keystore"' EXIT
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/keystore"
+          "$tools/zipalign" -p 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/keystore" --ks-pass pass:android --v4-signing-enabled false --out "$apk" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --min-sdk-version 25 --print-certs "$apk" | grep -q "SHA-256 digest: $CERT_SHA256" || { echo "签名证书和以前的版本不一样"; exit 1; }
+
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$VERSION" "$RUNNER_TEMP/CamryPlay-$VERSION.apk" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --title "CamryPlay $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
