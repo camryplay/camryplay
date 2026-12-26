@@ -1,0 +1,11 @@
+Required Notice: Copyright 2026 The CamryPlay authors (https://github.com/camryplay/camryplay)
+
+CamryPlay 以 PolyForm Noncommercial License 1.0.0 授权，全文见 LICENSE。
+只允许非商业用途，例如个人学习、研究、试验。
+
+下面这些不属于 CamryPlay，也不在上面的授权范围里：
+
+- 名称和标志：Apple、iPhone、CarPlay、Siri、丰田、凯美瑞、广汽丰田、丰云悦享、先锋、
+  腾讯、爱趣听、高德等，都属于各自的权利人。
+- app/src/stubs 里的类名和方法名：照着车机自带的类库写的空壳，只在编译时用，不进安装包。
+- 安装包里带的 Kotlin 标准库：Apache License 2.0。
