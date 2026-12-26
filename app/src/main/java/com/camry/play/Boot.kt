@@ -23,7 +23,6 @@ class Boot : BroadcastReceiver() {
         if (since() in 0 until SAME_MS) return
         openedAt = System.currentTimeMillis()
         home = false
-        realName = false
         open(context, "车机上电，自动打开（${intent.action?.substringAfterLast('.')}）")
     }
 
@@ -37,20 +36,13 @@ class Boot : BroadcastReceiver() {
         private const val HOME_MS = 10_000L
         private const val HOME = "ceam.home/.screens.screen.MM_07_02_01 "
 
-        /** 原厂桌面弹的「请用微信扫描二维码完成实名认证」：上电约 33 秒时弹。页面是单独的，不会和用户回桌面弄混。 */
-        private const val REAL_NAME_MS = 180_000L
-        private const val REAL_NAME = "ceam.home/.screens.screen.MM_07_02_09 "
-
         /** 上电后打开界面的时刻。用钟表时间：恢复快照后开机计时会回到过去，钟表不会。 */
         @Volatile
         private var openedAt = 0L
 
-        // 这两种盖住的，每次上电各只回来一次
+        /** 每次上电只回来一次。 */
         @Volatile
         private var home = false
-
-        @Volatile
-        private var realName = false
 
         /** 现在最上面是不是这个页面。应用自己查不到别人的页面，要 root。测试里换成假的。 */
         internal var showing: (String) -> Boolean = { Root.run("dumpsys activity activities | grep mResumedActivity | grep -qF '$it'") == null }
@@ -59,24 +51,19 @@ class Boot : BroadcastReceiver() {
 
         /** 界面被盖住了。刚上电时看一眼是谁盖的；平时什么都不做。在主线程调。 */
         fun left(context: Context) {
-            val t = since()
-            if (t !in 0 until REAL_NAME_MS || realName) return
+            if (since() !in 0 until HOME_MS || home) return
             val app = context.applicationContext
-            Thread({ look(app, t < HOME_MS, 600) }, "boot").start()
+            Thread({ look(app, 600) }, "boot").start()
         }
 
-        /** 只有原厂桌面自己启动、弹实名认证这两种才回来。页面切换要一点时间，看三次。 */
-        internal fun look(app: Context, early: Boolean, wait: Long) {
+        /** 只有原厂桌面自己启动才回来。页面切换要一点时间，看三次。上电后弹的 4G 激活页归 [SimPage] 管。 */
+        internal fun look(app: Context, wait: Long) {
             for (i in 0 until 3) {
                 Thread.sleep(wait)
-                if (Video.front) return
-                if (early && !home && showing(HOME)) {
+                if (Video.front || home) return
+                if (showing(HOME)) {
                     home = true
                     return open(app, "原厂桌面启动时盖住了我们，回到前台")
-                }
-                if (!realName && showing(REAL_NAME)) {
-                    realName = true
-                    return open(app, "实名认证页盖住了我们，回到前台")
                 }
             }
         }

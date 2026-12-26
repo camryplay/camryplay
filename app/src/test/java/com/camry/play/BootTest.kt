@@ -31,7 +31,6 @@ class BootTest {
         Prefs.init(app)
         set("openedAt", 0L)
         set("home", false)
-        set("realName", false)
         Video.front = false
     }
 
@@ -46,9 +45,9 @@ class BootTest {
     private fun after(ms: Long) = set("openedAt", System.currentTimeMillis() - ms)
 
     /** 被这个页面盖住以后，有没有回到前台。 */
-    private fun returns(page: String, early: Boolean): Boolean {
+    private fun returns(page: String): Boolean {
         Boot.showing = { "u0 jp.pioneer.ceam.home/.screens.screen.$page t29".contains(it) }
-        Boot.look(app, early, 0)
+        Boot.look(app, 0)
         return shadowOf(app).nextStartedActivity != null
     }
 
@@ -80,20 +79,32 @@ class BootTest {
     }
 
     @Test
-    fun comesBackOnlyFromTheTwoAutomaticCovers() {
+    fun comesBackOnceWhenTheHomePageStartsByItself() {
         assertEquals(MainActivity::class.java.name, opened(Intent.ACTION_BOOT_COMPLETED))
-        assertFalse("别的页面", returns("MM_05_02_04_01", true))
-        assertTrue("桌面自己启动", returns("MM_07_02_01", true))
-        assertFalse("只回来一次，再出来就是用户按的", returns("MM_07_02_01", true))
-        assertFalse("过了那段时间是用户按的", returns("MM_07_02_01", false))
+        assertFalse("别的页面", returns("MM_05_02_04_01"))
+        assertFalse("实名认证页不管", returns("MM_07_02_09"))
         Video.front = true
-        assertFalse("已经在前台", returns("MM_07_02_09", false))
+        assertFalse("已经在前台", returns("MM_07_02_01"))
         Video.front = false
-        assertTrue("实名认证", returns("MM_07_02_09", false))
-        assertFalse("只回来一次", returns("MM_07_02_09", false))
+        assertTrue("桌面自己启动", returns("MM_07_02_01"))
+        assertFalse("只回来一次，再出来就是用户按的", returns("MM_07_02_01"))
         after(70_000)
         opened(Boot.RESUME)
-        assertTrue("下次上电重新算", returns("MM_07_02_09", false))
+        assertTrue("下次上电重新算", returns("MM_07_02_01"))
+    }
+
+    /** 过了上电那一阵再被盖住：是用户按的，连看都不看。 */
+    @Test
+    fun looksOnlyRightAfterPowerOn() {
+        val looked = java.util.concurrent.Semaphore(0)
+        Boot.showing = { if (it.endsWith("MM_07_02_01 ")) looked.release(); false }   // 别的测试留下的 flow 线程也会来看，不数它
+        opened(Intent.ACTION_BOOT_COMPLETED)
+        Boot.left(app)
+        assertTrue(looked.tryAcquire(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue("一共看三次", looked.tryAcquire(2, 5, java.util.concurrent.TimeUnit.SECONDS))
+        after(11_000)
+        Boot.left(app)
+        assertFalse(looked.tryAcquire(900, java.util.concurrent.TimeUnit.MILLISECONDS))
     }
 
     /** 切到爱趣听后打开了几次界面。[top] 是每次去看时最上面的页面。 */
