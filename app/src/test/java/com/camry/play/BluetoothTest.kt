@@ -10,6 +10,7 @@ import com.camry.play.carplay.Iap2Session
 import com.camry.play.carplay.Identity
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -477,6 +478,19 @@ class BluetoothTest {
         daemon!!.tell(0xcf, 5, -108, 0, 0, 0)
         assertEquals(listOf(5), calls)
         assertEquals(1, resumed)
+    }
+
+    /** 「切换手机」里不列安卓机。只剩安卓机时配对表也不算空的，不会一有通知就从头来。 */
+    @Test
+    fun listsOnlyIPhones() {
+        stop()
+        android = 4
+        powerOn()
+        assertEquals(listOf("02:00:00:00:00:05"), Link.phones.map { it.address })
+        settings.remove(5)
+        daemon!!.tell(0x69, 0, 0, 0, 0, 0)
+        assertTrue(Link.phones.isEmpty())
+        assertFalse(field("blank").getBoolean(null))
     }
 
     /** 用户点了要连哪台，就只连那台。 */

@@ -140,6 +140,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
     /** 我们加过的位：0x10 是最早的版本用的。别的手机上留着这两位，就是以前借了没还上的。 */
     private const val OURS = 0x90
     private const val APPLE = 1
+    private const val OTHER = 2                 // 不是苹果手机；0 是车机还没认出来
 
     /**
      * 为了连串口去改手机「要用的服务」。这个设定存在车机的蓝牙数据库里，是持久的改动，所以用完改回去。
@@ -794,18 +795,20 @@ internal object Bluetooth : IBinder.DeathRecipient {
         return null
     }
 
-    /** 配对过的手机重读一遍，交给界面。 */
+    /** 配对过的手机重读一遍，交给界面。明确不是苹果的不列：投不了屏。 */
     private fun phones() {
         val list = ArrayList<Phone>(4)
+        blank = true
         for (dev in 1..DEVICES) {
             val address = text(DEVICE_ADDRESS, dev)
             if (address.isEmpty()) continue
+            blank = false
             Logs.v { "蓝牙：配对的手机，编号 $dev，$address" }
+            if (command(DEVICE_TYPE, dev) == OTHER) continue
             // 同一台手机会占不止一个编号
             if (list.any { it.address == address }) continue
             list.add(Phone(text(DEVICE_NAME, dev).ifEmpty { address }, address, 0, number(DEVICE_CONNECTED, dev) == 1))
         }
-        blank = list.isEmpty()
         main.post {
             Link.phones.clear()
             Link.phones.addAll(list)
