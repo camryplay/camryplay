@@ -316,6 +316,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             lyrics.join()
             // 曲目可能比这一步先到：改好以后再发一遍，仪表才会重画
             Meter.cast(true) { trackAgain() }
+            FlowPage.cast(true)
         }
     }
 
@@ -376,6 +377,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             sentTitle = ""
             sentArtist = ""
             sentAlbum = ""
+            FlowPage.cast(false)
             // 先把名字和图标改回去再清，仪表才会用原来的重画。这中间又连上、已经有新曲目的话就不清了
             Meter.cast(false) { if (sentTitle.isNotEmpty()) trackAgain() else if (wrote) Car.sendTrack("", "", "", null) }
             if (Session.state == Session.CONNECTING) {

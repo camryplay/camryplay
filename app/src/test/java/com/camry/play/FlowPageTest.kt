@@ -1,0 +1,118 @@
+package com.camry.play
+
+import android.app.Application
+import android.os.Binder
+import android.os.Parcel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/** 投屏时把原厂页面表里的「爱趣听」指到我们。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [25], application = Application::class)
+class FlowPageTest {
+    /** 原厂的页面管理：只认查一条、写一条。每条后面的几项用一个数代表。 */
+    private class Manager : Binder() {
+        var known = true
+        var page: String? = "没写过"
+        var tail = 0
+        val writes = ArrayList<String?>()
+
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            data.enforceInterface("jp.pioneer.ceam.carmodeservice.ICarModeStub")
+            val id = data.readString()
+            reply!!.writeNoException()
+            if (code == 6) {
+                assertEquals(FlowPage.OURS, id)
+                reply.writeInt(if (known) 1 else 0)
+                if (known) for (s in listOf(FlowPage.OURS, "", "com.gtmc.app.fengyunyx.b819")) reply.writeString(s)
+                if (known) reply.writeInt(77)
+                return true
+            }
+            assertEquals(8, code)
+            assertEquals(FlowPage.FLOW, id)
+            page = null
+            if (data.readInt() != 0) {
+                assertEquals(FlowPage.OURS, data.readString())
+                assertEquals("", data.readString())
+                page = data.readString()
+                tail = data.readInt()
+            }
+            writes.add(page)
+            return true
+        }
+    }
+
+    private val manager = Manager()
+
+    private fun set(name: String, v: Any?) = FlowPage::class.java.getDeclaredField(name).apply { isAccessible = true }.set(FlowPage, v)
+
+    @Before
+    fun connect() {
+        Prefs.init(RuntimeEnvironment.getApplication())
+        Prefs[Prefs.AUTO_OPEN] = 1
+        Video.front = false
+        set("manager", manager)
+        set("now", -1)
+        set("casting", false)
+    }
+
+    @After
+    fun leave() {
+        connect()
+        set("manager", null)
+    }
+
+    private fun page(casting: Boolean, front: Boolean = false): String? {
+        set("casting", casting)
+        Video.front = front
+        FlowPage.push()
+        return manager.page
+    }
+
+    @Test
+    fun pointsAtUsOnlyWhileCasting() {
+        assertNull("刚启动先擦掉上次留下的", page(casting = false))
+        assertEquals("com.gtmc.app.fengyunyx.b819", page(casting = true))
+        assertEquals("后面几项照抄", 77, manager.tail)
+        assertEquals("我们在前面：什么都不打开", "", page(casting = true, front = true))
+        assertEquals("com.gtmc.app.fengyunyx.b819", page(casting = true))
+        assertNull("投屏结束，爱趣听照旧", page(casting = false))
+        assertEquals(5, manager.writes.size)
+        page(casting = false, front = true)
+        assertEquals("没变就不去写", 5, manager.writes.size)
+    }
+
+    @Test
+    fun followsTheSwitch() {
+        page(casting = true)
+        Prefs[Prefs.AUTO_OPEN] = 0
+        assertNull(page(casting = true))
+        Prefs[Prefs.AUTO_OPEN] = 1
+        assertEquals("com.gtmc.app.fengyunyx.b819", page(casting = true))
+    }
+
+    @Test
+    fun triesAgainWhenOurPageIsNotThereYet() {
+        manager.known = false
+        page(casting = true)
+        assertEquals("没有我们那一条就不写", 0, manager.writes.size)
+        manager.known = true
+        assertEquals("com.gtmc.app.fengyunyx.b819", page(casting = true))
+    }
+
+    @Test
+    fun survivesWithoutTheService() {
+        set("manager", null)
+        page(casting = true)
+        set("manager", object : Binder() {})     // 接口对不上
+        page(casting = true)
+        assertEquals(0, manager.writes.size)
+    }
+}

@@ -325,7 +325,7 @@ class CarTest {
         assertFalse("取昼夜时传的必须是新建的对象", MiscController.sharedObject)
 
         // ---- 适配层服务。先来一个不给车速的：按键注册上，车速改收脉冲
-        val conn = shadowOf(app).boundServiceConnections.single()
+        val conn = shadowOf(app).boundServiceConnections.filterIsInstance<Pal>().single()
         assertEquals("?没连上", Car.keyState)
         val plain = Server("{\"cabinKey_supported\":true,\"vehicleBasicInfo_getDayNightMode_supported\":true}")
         conn.onServiceConnected(null, plain)

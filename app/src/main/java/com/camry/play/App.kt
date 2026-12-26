@@ -15,6 +15,7 @@ class App : Application() {
         Car.start(this)
         Chip.start(this)
         Meter.start(this)
+        FlowPage.start(this)
         Cast.start(this)
         Hotspot.start(this)
         Bluetooth.start(this)

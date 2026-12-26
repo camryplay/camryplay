@@ -124,6 +124,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         Video.front = true
+        FlowPage.moved()
         Car.readDuck { duckChanged() }   // 用户可能刚在原厂的声音设置里改过
     }
 
@@ -136,6 +137,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         Video.front = false
+        FlowPage.moved()
         Boot.left(this)
         super.onPause()
     }

@@ -80,7 +80,10 @@ class Boot : BroadcastReceiver() {
             }
         }
 
-        /** 切到爱趣听后可能盖住我们的：爱趣听自己；原厂桌面（819B 和 813B 的页名开头一样），2026-12-24 实车见过，谁调出来的还不知道。 */
+        /**
+         * 切到爱趣听后可能盖住我们的。爱趣听自己：投屏时 [FlowPage] 已经不让它出来，没投屏时还会。
+         * 原厂桌面（819B 和 813B 的页名开头一样）：音源掉到「关」时，前面要是原厂的收音机、蓝牙音乐页，它就把桌面叫出来。
+         */
         private val COVERS = arrayOf("com.tencent.wecarflow/" to "爱趣听", "ceam.home/.screens.screen.MM_07_02_01" to "原厂桌面")
         private val MAPS = arrayOf("com.tencent.wecarnavi/", "com.autonavi.amapauto/")
 
