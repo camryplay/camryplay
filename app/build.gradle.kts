@@ -160,6 +160,15 @@ val meterBin = tasks.register<NativeBin>("meterBin") {
     out.set(layout.buildDirectory.dir("nativeBin/meter"))
 }
 
+// 有线 CarPlay：把 USB 口借来当 USB 设备用，用完还回去，见 Wired.kt
+val wiredBin = tasks.register<NativeBin>("wiredBin") {
+    source.from("src/main/jni/wired.c", "src/main/jni/hub.c")
+    clang.set(ndkBin.map { it.resolve("clang").path })
+    binName.set("wired")
+    shared.set(false)
+    out.set(layout.buildDirectory.dir("nativeBin/wired"))
+}
+
 val camryJni = tasks.register<NativeBin>("camryJni") {
     source.from("src/main/jni/aac.c", "src/main/jni/crypto.c", "src/main/jni/i2c.c", "src/main/jni/opus.c")
     clang.set(ndkBin.map { it.resolve("clang").path })
@@ -171,6 +180,7 @@ val camryJni = tasks.register<NativeBin>("camryJni") {
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(dhcpBin, NativeBin::out)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(btregBin, NativeBin::out)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(wiredBin, NativeBin::out)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(meterBin, NativeBin::out)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(camryJni, NativeBin::out)
 }
