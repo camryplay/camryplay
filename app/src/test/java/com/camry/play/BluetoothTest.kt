@@ -33,10 +33,12 @@ class BluetoothTest {
         var client: IBinder? = null
         var phone = 0                       // 电话那一路连着的手机
         var loaded = library                // 配对表读出来了没有
+        var stale = false                   // 断开的手机还留着旧的电话编号，和连着的那台一样
         private val lines = ArrayList<Int>()
 
         /** 电话连接的编号：和手机编号是两套，从 5 往下，谁先被问到谁先拿。 */
         private fun line(dev: Int): Int {
+            if (stale) return 5
             if (dev !in lines) lines.add(dev)
             return 5 - lines.indexOf(dev)
         }
@@ -390,6 +392,34 @@ class BluetoothTest {
         settle(30_000)
         assertEquals("只开一次", 1, resumed)
         assertEquals(Session.IDLE, Session.state)
+        daemon!!.phoneUp(5)
+        assertEquals(1, dials)
+    }
+
+    /** 断开的安卓手机还留着同一个电话编号：要认出真连着的是 iPhone，照样去连串口。 */
+    @Test
+    fun picksThePhoneThatIsReallyConnected() {
+        stop()
+        settings[4] = 3
+        settings[5] = 3
+        android = 4
+        daemon!!.stale = true
+        powerOn()
+        daemon!!.phoneUp(5)
+        assertEquals(5, dialed)
+        assertEquals(1, dials)
+    }
+
+    /** 别的手机连过车机，上次投屏那台的电话和音乐被拿走了：光叫车机去连它什么也不会发生，要连设定一起加回来。 */
+    @Test
+    fun givesServicesBackToThePhoneThatLostThem() {
+        stop()
+        settings[4] = 3
+        settings[5] = 0
+        powerOn()
+        assertEquals(3, settings[5])
+        assertEquals("两样同时只给一台", 0, settings[4])
+        assertTrue("加设定时车机就去连了，不再叫第二遍", calls.isEmpty())
         daemon!!.phoneUp(5)
         assertEquals(1, dials)
     }

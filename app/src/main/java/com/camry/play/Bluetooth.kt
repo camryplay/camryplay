@@ -139,6 +139,9 @@ internal object Bluetooth : IBinder.DeathRecipient {
     private const val SERIAL_BITS = 0xf0
     private const val SERIAL_BIT = 0x80
 
+    /** 手机「要用的服务」里电话和音乐这两位。 */
+    private const val PHONE_AND_MUSIC = 3
+
     /** 我们加过的位：0x10 是最早的版本用的。别的手机上留着这两位，就是以前借了没还上的。 */
     private const val OURS = 0x90
     private const val APPLE = 1
@@ -632,8 +635,12 @@ internal object Bluetooth : IBinder.DeathRecipient {
     /** 叫车机马上去连手机 [dev]。这条命令会停掉车机自己的定时重连，没连上时要替它开回来（[resume]）。0 是去连了。 */
     private fun page(dev: Int): Int {
         paged(dev)
-        val r = call(DEVICE_CONNECT, { it.writeInt(dev) }) {}
-        Logs.v { "蓝牙：让车机去连手机 $dev，结果 $r" }
+        // 别的手机连过车机，会把这台设定里的电话和音乐都拿走，这时 63 收下命令却什么也不连（2026-12-27 实测）。
+        // 100 把两样加回来，同时就去连
+        val s = number(DEVICE_SETTING, dev)
+        val none = s >= 0 && s and PHONE_AND_MUSIC == 0
+        val r = if (none) command(CONNECT_PROFILE, dev, s or PHONE_AND_MUSIC) else call(DEVICE_CONNECT, { it.writeInt(dev) }) {}
+        Logs.v { "蓝牙：让车机去连手机 $dev，设定 $s，结果 $r" }
         if (r != 0) resume()
         return r
     }
@@ -710,11 +717,17 @@ internal object Bluetooth : IBinder.DeathRecipient {
     /**
      * 电话那一路连着的手机的编号，没有是 0。
      * 车机给的是电话连接的编号，和手机编号是两套：只配对一台时两个数碰巧一样，配对了两台就对不上。
+     * 手机断开后它的电话编号还留着，会和后来连上的那台一样（2026-12-27 实测），所以先认真的连着的。
      */
     private fun here(): Int {
         val h = number(HANDSFREE)
         if (h <= 0) return 0
-        for (dev in 1..DEVICES) if (number(DEVICE_HANDSFREE, dev) == h) return dev
+        var same = 0
+        for (dev in 1..DEVICES) if (number(DEVICE_HANDSFREE, dev) == h) {
+            if (number(DEVICE_CONNECTED, dev) == 1) return dev
+            if (same == 0) same = dev
+        }
+        if (same > 0) return same
         Logs.warn("电话那一路连着（$h），但对不上是哪台手机")
         return 0
     }
