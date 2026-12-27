@@ -49,8 +49,8 @@ class Boot : BroadcastReceiver() {
         /** 怎么打开 adb，测试里换成假的。 */
         internal var adb: () -> String? = Root::adb
 
-        /** 刚上电时车机最忙，也还在初始化 USB：等这么久再把口子切到 adb，只切一次。 */
-        internal const val ADB_MS = 5_000L
+        /** 刚上电时车机最忙，热点约 7 秒才起来，出画面约 11 秒（真断电实测）：等这么久再把口子切到 adb，只切一次。 */
+        internal const val ADB_MS = 15_000L
 
         /** 重启后 USB 口会回到接 U 盘、手机，电脑连不上，所以替用户切过去。 */
         private fun openAdb() = Thread({

@@ -112,7 +112,7 @@ class BootTest {
         assertFalse("还原了", f("holding").getBoolean(FlowPage))
     }
 
-    /** 开关开着：上电 5 秒后把 USB 口切到 adb，同一次上电只切一次。关着不切。 */
+    /** 开关开着：上电 15 秒后把 USB 口切到 adb，同一次上电只切一次。关着不切。 */
     @Test
     fun opensAdbOnceAWhileAfterPowerOn() {
         val called = java.util.concurrent.Semaphore(0)
