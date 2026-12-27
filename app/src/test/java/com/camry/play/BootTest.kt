@@ -115,6 +115,8 @@ class BootTest {
     /** 开关开着：上电 15 秒后把 USB 口切到 adb，同一次上电只切一次。关着不切。 */
     @Test
     fun opensAdbOnceAWhileAfterPowerOn() {
+        // 不带「调试」页的安装包不认这个开关，发版流程就是那样跑测试的
+        org.junit.Assume.assumeTrue(BuildConfig.DEBUG_PAGE)
         val called = java.util.concurrent.Semaphore(0)
         val was = Boot.adb
         Boot.adb = { called.release(); null }

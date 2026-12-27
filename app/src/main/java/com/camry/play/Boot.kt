@@ -31,7 +31,8 @@ class Boot : BroadcastReceiver() {
         home = false
         val app = context.applicationContext
         val main = Handler(Looper.getMainLooper())
-        if (Prefs.on(Prefs.BOOT_ADB)) main.postDelayed(::openAdb, ADB_MS)
+        // 开关在「调试」页上：不带那一页的安装包里它关不掉，所以不认
+        if (BuildConfig.DEBUG_PAGE && Prefs.on(Prefs.BOOT_ADB)) main.postDelayed(::openAdb, ADB_MS)
         var done = false        // 只在主线程上动
         fun go(how: String) {
             if (done) return
