@@ -233,6 +233,8 @@ class MainActivity : Activity() {
             item.add(label(PAGES[i], 24))
             item.setOnClickListener { show(i) }
             items[i] = side.add(item, MATCH, 60, mb = 2)
+            // 打包时加 -PdebugPage=false 的安装包不列「调试」页
+            if (i == DEBUG_PAGE && !BuildConfig.DEBUG_PAGE) item.visibility = View.GONE
         }
         side.space()
         val st = row(10)
@@ -365,6 +367,7 @@ class MainActivity : Activity() {
         )
         const val MEDIA_PAGE = 4
         const val BASE_PAGE = 5
+        const val DEBUG_PAGE = 6
         const val LOG_PAGE = 7
     }
 }

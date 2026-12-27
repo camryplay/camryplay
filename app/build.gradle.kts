@@ -88,6 +88,8 @@ android {
         versionCode = 51
         versionName = "0.2.13"
         ndk { abiFilters += "armeabi-v7a" }
+        // 「调试」页列不列在左边：默认列，打包时加 -PdebugPage=false 就不列。
+        buildConfigField("boolean", "DEBUG_PAGE", (findProperty("debugPage") != "false").toString())
     }
     buildTypes {
         debug {
