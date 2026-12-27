@@ -8,7 +8,7 @@ import android.os.Looper
 /**
  * 车机自带的两个应用，用户可以选择禁用，给投屏让出处理器和内存。默认不动它们。
  *
- * 改别的应用的只有这里和下面的 [SimPage]，都是用户要求的。禁用由系统记着，断电以后还在，不然上电时它们照样启动；
+ * 改别的应用的只有这里和下面的 [SimPage]、[WifiMode]，都是用户要求的。禁用由系统记着，断电以后还在，不然上电时它们照样启动；
  * 我们被卸载时也还在，所以要先取消禁用再卸载。忘了的话重新装上，开关会照系统里的实际情况显示，再关掉就行。
  * 恢复用 default-state：回到出厂时的「没人动过」，不是「被人启用」。
  */
@@ -101,5 +101,62 @@ internal object SimPage {
         val what = if (hide) "屏蔽" else "恢复"
         if (why == null) Logs.core("4G 激活页已$what") else Logs.warn("4G 激活页没能$what：$why")
         return why == null
+    }
+}
+
+/**
+ * 车机自己记着上电后联网方式是什么：0 关，1 Wi-Fi，2 热点。只有 1 我们能用（台架实测）：
+ * 记的是 0，原厂上电十几秒后把 Wi-Fi 关掉；记的是 2，原厂开它自己的热点，Wi-Fi 也跟着被关。我们的热点就没了。
+ * 在原厂设置里关过 Wi-Fi、开过热点，装过别的投屏软件，都可能留下 0 或 2。
+ *
+ * 启动时只读不改。不是 1 的话连接页说明原因，用户点了才改成 1：和在原厂设置里打开 Wi-Fi 一样，
+ * 是用户自己的选择，以后不用还原。原厂每次上电只看一次，所以改完把 Wi-Fi 再打开，这一次上电也能用。
+ */
+internal object WifiMode {
+    private const val WIFI = 1
+
+    /** 测试里换成假的。读不出回 -1；车机上没有这套类库会抛错。 */
+    internal var read: () -> Int = { Pioneer.wifiMode() }
+    internal var write: (Int) -> Boolean = { Pioneer.wifiMode(it) }
+
+    /** 车机记的不是 Wi-Fi 时是它的叫法（关、热点），否则是空的。 */
+    @Volatile
+    var wrong = ""
+        private set
+
+    /** [wrong] 变了，在主线程上叫。连接页用。 */
+    var onChange: Runnable? = null
+
+    fun start() {
+        Thread({ check() }, "wifimode").start()
+    }
+
+    internal fun check() {
+        val now = try {
+            read()
+        } catch (e: Throwable) {
+            -1
+        }
+        wrong = if (now == 0) "关" else if (now == 2) "热点" else ""
+        if (wrong.isEmpty()) return             // 读不出也当没事：不拿猜的去提示用户
+        Logs.warn("车机的 Wi-Fi 设成了「$wrong」，上电后原厂会把 Wi-Fi 关掉")
+        Handler(Looper.getMainLooper()).post { onChange?.run() }
+    }
+
+    /** 用户点了「改成 Wi-Fi」。 */
+    fun fix() {
+        Thread({
+            val ok = try {
+                write(WIFI)
+            } catch (e: Throwable) {
+                false
+            }
+            if (ok) {
+                wrong = ""
+                Logs.core("车机的 Wi-Fi 设置已改成 Wi-Fi")
+                Hotspot.retry(false)
+            } else Logs.warn("车机的 Wi-Fi 设置没改成")
+            Handler(Looper.getMainLooper()).post { onChange?.run() }
+        }, "wifimode").start()
     }
 }

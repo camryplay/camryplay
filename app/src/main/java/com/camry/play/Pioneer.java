@@ -8,6 +8,7 @@ import android.view.KeyEvent;
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
 
+import jp.pioneer.ceam.DataManager.DataManager;
 import jp.pioneer.ceam.KeyManager.KeyManagerController;
 import jp.pioneer.ceam.KeyManager.KeyManagerListener;
 import jp.pioneer.ceam.MediaManager.MediaController;
@@ -375,5 +376,17 @@ final class Pioneer {
 
     void giveMic(String me) {
         if (me.equals(media.getCurMicToken())) media.requestMicOff(me);
+    }
+    private static final String WIFI_MODE = "7##2#1#FAL#P#T003#0000000039";   // DATA_MGR_DATA_KEY_WIFI_STATUS，一个字节
+
+    /** 车机记着的联网方式，见 [WifiMode]。读不出回 -1。 */
+    static int wifiMode() {
+        byte[] data = new byte[4];
+        Integer size = new Integer(4);        // 必须是新建的对象，见类注释
+        return DataManager.getInstance().GetDataInfo(WIFI_MODE, data, size) == 0 ? data[0] : -1;
+    }
+
+    static boolean wifiMode(int mode) {
+        return DataManager.getInstance().SetDataInfo(WIFI_MODE, new byte[]{(byte) mode}, 1) == 0;
     }
 }

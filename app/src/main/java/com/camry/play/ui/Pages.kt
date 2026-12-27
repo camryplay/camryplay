@@ -14,6 +14,7 @@ import com.camry.play.Meter
 import com.camry.play.Prefs
 import com.camry.play.R
 import com.camry.play.Session
+import com.camry.play.WifiMode
 
 // ---------------------------------------------------------------- 连接
 
@@ -66,12 +67,18 @@ fun connectPage(a: MainActivity): Page {
         rNote.visibility = View.GONE
         right.visibility = View.VISIBLE
         body.removeCallbacks(tick)
+        // 车机记着的联网方式不对（见 WifiMode）：没连上的时候给一个改的按钮
+        val mode = WifiMode.wrong
+        fun fix() {
+            if (mode.isNotEmpty()) bottom.add(a.btn("改成 Wi-Fi") { WifiMode.fix() }, WRAP, 64)
+        }
         when (s.state) {
             Session.IDLE -> {
                 rLabel.text = "上次用时"
                 rValue.text = seconds(Session.total(s.prev))
                 if (!known) right.visibility = View.GONE
-                extra.put(a.label("打开手机蓝牙并靠近车机，会自动连接", 22, c.mu), WRAP, WRAP, mt = 28)
+                extra.put(a.label(if (mode.isEmpty()) "打开手机蓝牙并靠近车机，会自动连接" else "车机的 Wi-Fi 设成了「$mode」，上电后热点会被关掉", 22, c.mu), WRAP, WRAP, mt = 28)
+                fix()
                 bottom.add(a.btn("连接", 0, Btn.PRI) { Link.retry() }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
             }
             Session.CONNECTING -> {
@@ -90,6 +97,7 @@ fun connectPage(a: MainActivity): Page {
                 e.add(a.label(s.hint, 20, c.mu), ml = 34)
                 extra.put(e, WRAP, WRAP, mt = 24)
                 bottom.add(a.btn("查看日志", R.drawable.ic_log) { a.show(MainActivity.LOG_PAGE) }, WRAP, 64)
+                fix()
                 bottom.add(a.btn("重试", 0, Btn.PRI) { Link.retry() }, WRAP, 64).setPadding(a.dp(44), 0, a.dp(44), 0)
             }
             else -> {
@@ -119,7 +127,8 @@ fun connectPage(a: MainActivity): Page {
     }
 
     val onSession = Runnable { refresh() }
-    body.whileAttached({ Session.listen(onSession); refresh() }, { Session.unlisten(onSession); body.removeCallbacks(tick); body.removeCallbacks(disarm) })
+    body.whileAttached({ Session.listen(onSession); WifiMode.onChange = onSession; refresh() },
+        { Session.unlisten(onSession); WifiMode.onChange = null; body.removeCallbacks(tick); body.removeCallbacks(disarm) })
 
     val two = a.row(10)
     two.add(a.btn("切换手机", R.drawable.ic_phone) { a.openOverlay(::phonesSheet) }, WRAP, 56)

@@ -20,5 +20,6 @@ class App : Application() {
         Hotspot.start(this)
         Bluetooth.start(this)
         SimPage.start()
+        WifiMode.start()
     }
 }
