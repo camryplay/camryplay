@@ -26,6 +26,13 @@ object Video {
     private const val ASK_MS = 150L
     private const val ASKS = 20
 
+    /**
+     * 解码器建不起来，或者一张都没放就出错：隔这么久（毫秒）再建，连着 [TRIES] 次不成就不试了，等界面下次回到前台。
+     * 系统的媒体服务重启时会有一小会儿建不出来。
+     */
+    private const val RETRY_MS = 1000L
+    internal const val TRIES = 10
+
     interface Host {
         /** 需要手机重发一个关键帧。 */
         fun needKeyFrame()
@@ -40,7 +47,13 @@ object Video {
     var host: Host? = null
 
     private val lock = Any()
-    private var surface: Surface? = null
+
+    /** Surface 每来一次、没一次就加一。系统每次给的是同一个 Surface 对象，靠它认不出换没换过。在 [lock] 里动。 */
+    private var turn = 0
+
+    /** 建一个已经开始工作的解码器、等一会儿。测试里换成假的。 */
+    internal var make: (Surface) -> MediaCodec = ::create
+    internal var nap: (Long) -> Unit = Thread::sleep
 
     @Volatile
     private var codec: MediaCodec? = null
@@ -73,10 +86,11 @@ object Video {
     /** 界面的 Surface 有了，或者没了（null）。在主线程调。 */
     fun surface(s: Surface?) {
         val old: MediaCodec?
+        val mine: Int
         val since = SystemClock.uptimeMillis() - failedAt
         if (s == null && failedAt != 0L && since < 3000) host?.log("解码器出错后 $since 毫秒，系统收走了画面")
         synchronized(lock) {
-            surface = s
+            mine = ++turn
             old = codec
             codec = null
         }
@@ -89,7 +103,35 @@ object Video {
             t.join(STOP_MS)
             if (t.isAlive) host?.log("解码器 $STOP_MS 毫秒没停下来，不等了")
         }
-        if (s != null) Thread({ run(s) }, "video").start()
+        if (s != null) Thread({ keep(s, mine) }, "video").start()
+    }
+
+    /** 让解码器一直在，直到这个 Surface 没了：出错就重建。 */
+    private fun keep(s: Surface, mine: Int) {
+        var fails = 0
+        while (true) {
+            val frames = run(s, mine)
+            if (frames < 0) return
+            if (frames > 0) fails = 0           // 刚才还好好的：马上重建
+            else if (++fails < TRIES) nap(RETRY_MS)
+            else {
+                host?.log("解码器连着 $TRIES 次没建成，不试了")
+                return
+            }
+            synchronized(lock) { if (turn != mine) return }
+        }
+    }
+
+    private fun create(s: Surface): MediaCodec {
+        val c = MediaCodec.createDecoderByType("video/avc")
+        try {
+            c.configure(MediaFormat.createVideoFormat("video/avc", WIDTH, HEIGHT), s, null, 0)
+            c.start()
+        } catch (e: RuntimeException) {
+            release(c)                          // 不放掉的话硬解一直被它占着
+            throw e
+        }
+        return c
     }
 
     private fun release(c: MediaCodec) {
@@ -99,22 +141,19 @@ object Video {
         }
     }
 
-    /** 建解码器，然后一直把解出来的帧放到屏幕上，直到解码器被释放。 */
-    private fun run(s: Surface) {
+    /** 建解码器，然后一直把解出来的帧放到屏幕上，直到解码器被释放（返回 -1）或者出错（返回放了几帧）。 */
+    private fun run(s: Surface, mine: Int): Int {
         val began = SystemClock.uptimeMillis()
-        val c: MediaCodec
-        try {
-            c = MediaCodec.createDecoderByType("video/avc")
-            c.configure(MediaFormat.createVideoFormat("video/avc", WIDTH, HEIGHT), s, null, 0)
-            c.start()
+        val c = try {
+            make(s)
         } catch (e: Exception) {
             host?.log("解码器建不起来：${e.message}")
-            return
+            return 0
         }
         synchronized(lock) {
-            if (surface !== s) {
+            if (turn != mine) {
                 release(c)
-                return
+                return -1
             }
             codec = c
         }
@@ -157,13 +196,12 @@ object Video {
             broken = codec === c
             if (broken) codec = null
         }
-        if (broken) {
-            failedAt = SystemClock.uptimeMillis()
-            host?.log("解码器出错，重建：${if (drawing) "上屏" else "取画面"}时，${reason(failure)}，已放 $frames 帧，" +
-                "界面在${if (front) "前台" else "后台"}，画面${if (s.isValid) "还在" else "已被收走"}")
-            release(c)
-            synchronized(lock) { if (surface === s) Thread({ run(s) }, "video").start() }
-        }
+        if (!broken) return -1
+        failedAt = SystemClock.uptimeMillis()
+        host?.log("解码器出错，重建：${if (drawing) "上屏" else "取画面"}时，${reason(failure)}，已放 $frames 帧，" +
+            "界面在${if (front) "前台" else "后台"}，画面${if (s.isValid) "还在" else "已被收走"}")
+        release(c)
+        return frames
     }
 
     /** 错误的类型和系统给的说明。 */
