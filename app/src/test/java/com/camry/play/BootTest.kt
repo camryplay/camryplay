@@ -3,6 +3,7 @@ package com.camry.play
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.content.pm.ActivityInfo
 import android.content.ComponentName
 import org.junit.Assert.assertEquals
@@ -45,7 +46,7 @@ class BootTest {
     private fun set(name: String, v: Any) = Boot::class.java.getDeclaredField(name).apply { isAccessible = true }.set(null, v)
 
     /** 离打开界面已经过了 [ms] 毫秒。 */
-    private fun after(ms: Long) = set("openedAt", System.currentTimeMillis() - ms)
+    private fun after(ms: Long) = set("openedAt", SystemClock.elapsedRealtime() - ms)
 
     /** 被这个页面盖住以后，有没有回到前台。 */
     private fun returns(page: String): Boolean {
@@ -76,7 +77,7 @@ class BootTest {
             after(70_000)
             assertEquals("又上电一次", main, opened(second))
         }
-        // 快照恢复后钟表往前跳或者往回拨，都不能当成刚打开过
+        // 开机计时回到了过去，不能当成刚打开过
         after(-5_000)
         assertEquals(main, opened(Boot.RESUME))
         assertNull("别的通知不管", opened("x"))

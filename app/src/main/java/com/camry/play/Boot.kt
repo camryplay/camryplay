@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -27,7 +28,7 @@ class Boot : BroadcastReceiver() {
         if (intent.action != RESUME && intent.action != Intent.ACTION_BOOT_COMPLETED) return
         // 同一次上电的另一条通知：已经打开过了，用户可能已经自己切走，不再抢回来
         if (since() in 0 until SAME_MS) return
-        openedAt = System.currentTimeMillis()
+        openedAt = SystemClock.elapsedRealtime()
         home = false
         val app = context.applicationContext
         val main = Handler(Looper.getMainLooper())
@@ -72,7 +73,10 @@ class Boot : BroadcastReceiver() {
         private const val HOME_MS = 10_000L
         private const val HOME = "ceam.home/.screens.screen.MM_07_02_01 "
 
-        /** 收到上电通知的时刻。用钟表时间：恢复快照后开机计时会回到过去，钟表不会。 */
+        /**
+         * 收到上电通知的时刻。用开机计时，不用钟表：上电后几秒到几十秒钟表才对准，一跳十几个小时（2026-12-27 实车，被盖住后没回来）。
+         * 恢复快照后开机计时会回到过去，但每次上电我们都是新起的进程，这里是 0。
+         */
         @Volatile
         private var openedAt = 0L
 
@@ -83,7 +87,7 @@ class Boot : BroadcastReceiver() {
         /** 现在最上面是不是这个页面。应用自己查不到别人的页面，要 root。测试里换成假的。 */
         internal var showing: (String) -> Boolean = { Root.run("dumpsys activity activities | grep mResumedActivity | grep -qF '$it'") == null }
 
-        private fun since() = if (openedAt == 0L) -1 else System.currentTimeMillis() - openedAt
+        private fun since() = if (openedAt == 0L) -1 else SystemClock.elapsedRealtime() - openedAt
 
         /** 界面被盖住了。刚上电时看一眼是谁盖的；平时什么都不做。在主线程调。 */
         fun left(context: Context) {
