@@ -22,6 +22,7 @@ object Prefs {
     val AUTO_CONNECT = Pref("auto_connect", 1)
     val STAY_CUT = Pref("stay_cut", 0)         // 投屏时手机蓝牙又连上就再断开
     val AUTO_START = Pref("auto_start", 1)
+    val BOOT_ADB = Pref("boot_adb", 1)         // 上电后自动把 USB 口切到 adb，重启后也能连电脑
     val METER_TRACK = Pref("meter_track", 1)   // 仪表曲目
     val METER_NAME = Pref("meter_name", 0)     // 仪表媒体页的名字改成 CarPlay，第三行填专辑。关着就完全不动仪表服务的内存，见 [Meter]
     val METER_LYRICS = Pref("meter_lyrics", 0) // 音乐软件把歌词放进歌名时显示歌词；关着换回歌名

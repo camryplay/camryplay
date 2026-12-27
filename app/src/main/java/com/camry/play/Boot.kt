@@ -30,6 +30,7 @@ class Boot : BroadcastReceiver() {
         openedAt = System.currentTimeMillis()
         home = false
         val app = context.applicationContext
+        if (Prefs.on(Prefs.BOOT_ADB)) autoAdb()
         val main = Handler(Looper.getMainLooper())
         var done = false        // 只在主线程上动
         fun go(how: String) {
@@ -44,6 +45,48 @@ class Boot : BroadcastReceiver() {
 
     companion object {
         const val RESUME = "jp.pioneer.ceam.EXTEND_ACTION_RESUME"
+
+        /** 打 adb 的方式，测试里换成假的。 */
+        internal var adb: () -> String? = { Root.adb() }
+
+        /** 上电打开 adb 以后，隔这么久再打开一次。 */
+        internal const val ADB_AGAIN_MS = 5_000L
+
+        /**
+         * 上电后自动把 USB 口切到 adb，不然重启后口子回到接 U 盘/手机，电脑就连不上了。
+         * 刚上电时原厂 root 服务可能还没起来，隔一会儿再试几次；5 秒后再打开一次，
+         * 免得刚上电时系统还在初始化 USB，第一次切过去没生效。
+         */
+        internal fun autoAdb(againMs: Long = ADB_AGAIN_MS) {
+            Thread({
+                var why: String? = null
+                for (i in 0 until 5) {
+                    why = adbOnce()
+                    if (why == null) break
+                    try {
+                        Thread.sleep(300L shl i)
+                    } catch (e: InterruptedException) {
+                        return@Thread
+                    }
+                }
+                if (why == null) Logs.core("上电：已把 USB 口切到 adb")
+                else Logs.warn("上电：自动打开 adb 失败，$why")
+                try {
+                    Thread.sleep(againMs)
+                } catch (e: InterruptedException) {
+                    return@Thread
+                }
+                val again = adbOnce()
+                if (again == null) Logs.core("上电 5 秒后：再把 USB 口切到 adb")
+                else Logs.warn("上电 5 秒后：再打开 adb 失败，$again")
+            }, "auto-adb").apply { isDaemon = true }.start()
+        }
+
+        private fun adbOnce(): String? = try {
+            adb()
+        } catch (e: Throwable) {
+            e.message ?: e.javaClass.simpleName
+        }
 
         /** 两条通知隔这么久以内算同一次上电。 */
         private const val SAME_MS = 60_000L

@@ -47,7 +47,8 @@ class HotspotTest {
     fun comesUpInOrder() {
         val u = Unit()
         assertNull(bring(u))
-        assertEquals(listOf(Hotspot.WAIT, Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE), u.commands)
+        // 换成 40 MHz 时地址和路由已经跟着配好了，不再单独跑 ADDRESS_UP
+        assertEquals(listOf(Hotspot.WAIT, Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.WIDEN, Hotspot.ON_AIR, Hotspot.SERVE), u.commands)
         assertTrue(u.listening)
         assertEquals("ssid=Toyota-1A2B\n", File(dir, "hostapd.conf").readText())
     }
@@ -88,7 +89,7 @@ class HotspotTest {
 
     @Test
     fun cleansUpWhenAStepFails() {
-        for (step in listOf(Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ADDRESS_UP, Hotspot.ON_AIR, Hotspot.SERVE, "dhcp")) {
+        for (step in listOf(Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ON_AIR, Hotspot.SERVE, "dhcp")) {
             val u = Unit()
             u.failing = step
             u.dhcpJoins = step != "dhcp"
@@ -97,6 +98,11 @@ class HotspotTest {
             assertEquals(step, Hotspot.STOP, u.commands.last())
             assertFalse(step, u.listening)
         }
+        // 没换成 40 MHz（或 2.4 GHz）时地址和路由单独配：这一步失败也要收干净
+        val u = Unit().apply { failing = Hotspot.ADDRESS_UP }
+        assertTrue(bring(u, false) != null)
+        assertEquals(Hotspot.STOP, u.commands.last())
+        assertFalse(u.listening)
         assertEquals("hostapd 起不来", bring(Unit().apply { failing = Hotspot.HOSTAPD }))
     }
 

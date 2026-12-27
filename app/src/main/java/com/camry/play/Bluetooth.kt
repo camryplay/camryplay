@@ -64,6 +64,8 @@ internal object Bluetooth : IBinder.DeathRecipient {
         val t = HandlerThread("bt")
         t.start()
         bt = Handler(t.looper).also { it.post(::attach) }
+        // 热点那边可能比我们先看到系统 Wi-Fi 没开、已经把 [Hotspot.started] 置上了：补叫一次，别把那次 proceed 丢了
+        proceed()
     }
 
     /** 找到蓝牙服务，补登记，盯着它是不是重启了。 */

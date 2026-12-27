@@ -31,6 +31,7 @@ class BootTest {
     @Before
     fun clear() {
         Prefs.init(app)
+        Prefs[Prefs.BOOT_ADB] = 0        // 默认不真去调 root，单个测试自己开
         set("openedAt", 0L)
         set("home", false)
         Video.front = false
@@ -109,6 +110,44 @@ class BootTest {
         ShadowLooper.idleMainLooper(Boot.HOLD_MS, TimeUnit.MILLISECONDS)
         assertNull("只打开一次", shadowOf(app).nextStartedActivity)
         assertFalse("还原了", f("holding").getBoolean(FlowPage))
+    }
+
+    /** 上电后自动把 USB 口切到 adb；同一次上电只切一次；开关关着不切。 */
+    @Test
+    fun opensAdbOnPowerOnWhenSwitchedOn() {
+        val called = java.util.concurrent.Semaphore(0)
+        val was = Boot.adb
+        Boot.adb = { called.release(); null }
+        try {
+            Prefs[Prefs.BOOT_ADB] = 0
+            set("openedAt", 0L)
+            opened(Intent.ACTION_BOOT_COMPLETED)
+            assertFalse("关着不切", called.tryAcquire(300, TimeUnit.MILLISECONDS))
+
+            Prefs[Prefs.BOOT_ADB] = 1
+            set("openedAt", 0L)
+            opened(Intent.ACTION_BOOT_COMPLETED)
+            assertTrue("上电自动切到 adb", called.tryAcquire(3, TimeUnit.SECONDS))
+            Boot().onReceive(app, Intent(Boot.RESUME))
+            assertFalse("同一次上电不重复", called.tryAcquire(300, TimeUnit.MILLISECONDS))
+        } finally {
+            Boot.adb = was
+        }
+    }
+
+    /** 上电打开 adb 后，隔 5 秒再打开一次。 */
+    @Test
+    fun opensAdbAgainAfterTheDelay() {
+        val called = java.util.concurrent.Semaphore(0)
+        val was = Boot.adb
+        Boot.adb = { called.release(); null }
+        try {
+            Boot.autoAdb(50L)
+            assertTrue("第一次", called.tryAcquire(3, TimeUnit.SECONDS))
+            assertTrue("隔一会儿再打开一次", called.tryAcquire(3, TimeUnit.SECONDS))
+        } finally {
+            Boot.adb = was
+        }
     }
 
     @Test

@@ -131,7 +131,7 @@ object Hotspot {
      * 实测从起 hostapd 到换完 0.5 秒，比直接按 40 MHz 起快 0.3 秒。没换成的话还是 20 MHz，照样能用。
      * 两件事不相干，地址和路由趁这时候在旁边一起配，配好了留个记号。
      */
-    internal const val WIDEN = "cd $RUN || exit 1; ( $ROUTES && touch addressed ) > /dev/null 2>&1 & $ON_AIR; W=\"/system/bin/wl -i $IFACE\"; { \$W bss down; \$W chanspec 149l; \$W bss up; } > /dev/null 2>&1; \$W chanspec | grep -q 149l; R=$?; wait; exit \$R"
+    internal const val WIDEN = "cd $RUN || exit 1; ( $ROUTES && touch addressed ) > /dev/null 2>&1 & B=\$!; $ON_AIR; W=\"/system/bin/wl -i $IFACE\"; { \$W bss down; \$W chanspec 149l; \$W bss up; } > /dev/null 2>&1; \$W chanspec | grep -q 149l; R=$?; wait \$B || R=1; exit \$R"
 
     /**
      * 手机一直进不来时记下热点当时的样子：hostapd 说了什么、网卡通没通、在哪个信道、国家码、连着谁。
@@ -167,7 +167,7 @@ object Hotspot {
     var up = false
         private set
 
-    /** 已经起来了，或者正在起、再有一两秒就好：系统 Wi-Fi 开好了，上次留下的也收拾完了。 */
+    /** 已经起来了，或者正在起：系统 Wi-Fi 开着（或正在开），上次留下的也收拾完了，蓝牙可以先去连手机。 */
     @Volatile
     var started = false
         private set
@@ -251,6 +251,10 @@ object Hotspot {
                     Logs.core("系统 Wi-Fi 没开，先把它打开")
                     if (!wifi.setWifiEnabled(true)) failed("车机的 Wi-Fi 打不开")
                     else {
+                        // 系统开 Wi-Fi 要三四秒：蓝牙这时就能去连手机，握手和鉴权正好同时做；
+                        // 热点还没好，名称和密码压着，等 [up] 再发（见 Iap2Session.hotspot）
+                        started = true
+                        Bluetooth.proceed()
                         val car = RealCar()
                         val why = prepare(File(app.filesDir, "run"), conf(), car)
                         Logs.core("热点先准备着：${car.steps}${why ?: "好了"}")
@@ -506,11 +510,12 @@ object Hotspot {
         }
         var problem = if (o.root(IFACE_UP) != null) "建不出热点用的网卡" else if (o.root(HOSTAPD) != null) "hostapd 起不来" else ""
         wide = problem.isEmpty() && band5 && o.root(WIDEN) == null
-        if (problem.isEmpty()) problem = if (o.root(ADDRESS_UP) != null) "网卡配不上地址"
-        else if (o.root(ON_AIR) != null) "热点没有广播出来"
-        else if (o.root(SERVE) != null) "DHCP 起不来"
-        else if (!o.joined()) "DHCP 程序没有连上来"
-        else return null
+        // 换成 40 MHz 时地址和路由已经跟它一起配好了（WIDEN 里的 ROUTES），不用再单独跑一遍
+        if (problem.isEmpty() && !wide && o.root(ADDRESS_UP) != null) problem = "网卡配不上地址"
+        if (problem.isEmpty() && o.root(ON_AIR) != null) problem = "热点没有广播出来"
+        if (problem.isEmpty() && o.root(SERVE) != null) problem = "DHCP 起不来"
+        if (problem.isEmpty() && !o.joined()) problem = "DHCP 程序没有连上来"
+        if (problem.isEmpty()) return null
         // 没起成：把已经做了的收掉。DHCP 那段脚本要是已经起了，挂断以后它自己会收拾，再跑一遍 STOP 也无妨
         o.hangUp()
         o.root(STOP)

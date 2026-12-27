@@ -164,6 +164,17 @@ class HotspotWifiTest {
         assertTrue(Hotspot.problem, Hotspot.problem.startsWith("root 通道用不了"))
     }
 
+    /** 系统 Wi-Fi 还在开的时候蓝牙就能先去连手机、握手鉴权；热点没起来就不让蓝牙继续等。 */
+    @Test
+    fun bluetoothMayStartWhileTheWifiIsStillOpening() {
+        shadowOf(wifi).setWifiState(WifiManager.WIFI_STATE_DISABLED)
+        Hotspot.start(app)
+        settle()
+        assertTrue("系统 Wi-Fi 还在开，先让蓝牙去连", Hotspot.started)
+        turn(WifiManager.WIFI_STATE_ENABLED)
+        assertFalse("热点没起来，不能留着 started", Hotspot.started || Hotspot.up)
+    }
+
     /** 投屏中被关掉：马上再打开；一分钟里又被关，就不和它抢。没在投屏时不管。 */
     @Test
     fun reopensWifiTurnedOffWhileCasting() {
