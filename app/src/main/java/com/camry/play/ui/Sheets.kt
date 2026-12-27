@@ -291,11 +291,11 @@ fun quickSheet(a: MainActivity): View {
         if (control is Toggle) row.setOnClickListener { control.performClick() }
         col.add(row, MATCH, 80)
     }
-    item(l, "CarPlay 外观", a.choice(Prefs.CAR_LOOK, arrayOf("自动", "白天", "黑夜"), 92), true)
-    item(l, "HUD 转向提示", a.toggle(Prefs.HUD), false)
+    item(l, "投屏外观", a.choice(Prefs.CAR_LOOK, arrayOf("自动", "白天", "黑夜"), 92), true)
+    item(l, "转向提示", a.toggle(Prefs.HUD), false)
     item(r, "界面大小", a.sizeChoice(80), true)
     item(r, "方向盘切歌", a.toggle(Prefs.WHEEL), false)
-    item(l, "HUD 全程常驻", a.toggle(Prefs.HUD_ALWAYS), false)
+    item(l, "一直显示", a.toggle(Prefs.HUD_ALWAYS), false)
     item(r, "播报降音", a.toggle(Prefs.DUCK), false)
     cols.add(l, 0, WRAP, 1f)
     cols.add(r, 0, WRAP, 1f)

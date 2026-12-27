@@ -139,28 +139,30 @@ internal fun MainActivity.sizeChoice(itemW: Int = 0) =
 
 fun commonPage(a: MainActivity): Page = Page(a.col().apply {
     setting("外观", "本应用界面，自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true)
-    setting("CarPlay 外观", "投屏画面，自动时跟随车灯", a.choice(Prefs.CAR_LOOK, LOOKS))
-    setting("界面大小", "重新连接后生效", a.sizeChoice())
-    setting("HUD 转向提示", "转向信息显示到 HUD 和仪表", a.toggle(Prefs.HUD))
+    setting("投屏外观", "自动时跟随车灯", a.choice(Prefs.CAR_LOOK, LOOKS))
+    setting("界面大小", "重连生效", a.sizeChoice())
+    setting("转向提示", "显示到仪表和 HUD", a.toggle(Prefs.HUD))
     setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL))
     setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT))
 })
 
 fun displayPage(a: MainActivity): Page = Page(a.col().apply {
-    setting("外观", "本应用界面，自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true)
-    setting("CarPlay 外观", "投屏画面，自动时跟随车灯", a.choice(Prefs.CAR_LOOK, LOOKS))
-    setting("界面大小", "图标和文字的大小，重新连接后生效", a.sizeChoice())
-    setting("帧率", "60 更流畅，30 更省资源，重新连接后生效", a.choice(Prefs.FPS, arrayOf("30", "60")))
-    setting("程序坞", "CarPlay 里放常用图标的那一条，重新连接后生效", a.choice(Prefs.DOCK, arrayOf("左侧", "底部")))
-    setting("分辨率", "投屏画面的像素尺寸", a.label("1280 × 720", 24, Theme.c.mu))
+    val h = 72
+    setting("外观", "本应用界面，自动时跟随车灯", a.choice(Prefs.APPEARANCE, LOOKS), true, h)
+    setting("投屏外观", "自动时跟随车灯", a.choice(Prefs.CAR_LOOK, LOOKS), h = h)
+    setting("界面大小", "重连生效", a.sizeChoice(), h = h)
+    setting("帧率", "60 更流畅，重连生效", a.choice(Prefs.FPS, arrayOf("30", "60")), h = h)
+    setting("程序坞", "CarPlay 的图标栏位置，重连生效", a.choice(Prefs.DOCK, arrayOf("左侧", "底部")), h = h)
+    setting("车机顶栏", "显示车机的状态栏", a.toggle(Prefs.TOP_BAR), h = h)
+    setting("车机底栏", "显示车机的快捷条", a.toggle(Prefs.BOTTOM_BAR), h = h)
 })
 
 fun naviPage(a: MainActivity): Page = Page(a.col().apply {
     val c = Theme.c
     val h = 72
-    setting("HUD 转向提示", "车机自带地图导航时不接管", a.toggle(Prefs.HUD), true, h)
-    setting("全程常驻", "导航时一直显示下一个转向，不看下面的提前距离", a.toggle(Prefs.HUD_ALWAYS), h = h)
-    setting("屏蔽车机导航", "投屏时拦下高德、腾讯发往仪表和 HUD 的信息，断开后恢复", a.toggle(Prefs.PHONE_NAVI), h = h)
+    setting("转向提示", "显示到仪表和 HUD", a.toggle(Prefs.HUD), true, h)
+    setting("一直显示", "不按提前距离，全程显示下一个转向", a.toggle(Prefs.HUD_ALWAYS), h = h)
+    setting("屏蔽车机导航", "投屏时仪表和 HUD 不显示高德、腾讯的导航", a.toggle(Prefs.PHONE_NAVI), h = h)
     setting("仪表指南针", "手机导航时跟着车头方向转", a.toggle(Prefs.COMPASS), h = h)
     line()
     add(a.row().apply { add(a.caption("提前距离", "按车速（km/h）分四档，越快越早提示")) }, MATCH, h)
@@ -175,7 +177,7 @@ fun naviPage(a: MainActivity): Page = Page(a.col().apply {
         r.add(Stepper(a, Prefs[p], "米", 50, 2000, 50) { Prefs[p] = it })
         add(r, MATCH, 64)
     }
-    setting("默认车速", "取不到车速时使用，单位 km/h", a.choice(Prefs.SPEED, arrayOf("慢 30", "中 60", "快 100")), h = h)
+    setting("默认车速", "取不到车速时用", a.choice(Prefs.SPEED, arrayOf("慢 30", "中 60", "快 100")), h = h)
 })
 
 private val BANDS = arrayOf("40 以下", "40 – 80", "80 – 120", "120 以上")
@@ -183,31 +185,35 @@ private val BANDS = arrayOf("40 以下", "40 – 80", "80 – 120", "120 以上"
 fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
     val h = 72
     setting("仪表曲目", "歌名和歌手显示到仪表", a.toggle(Prefs.METER_TRACK), true, h)
-    setting("仪表音源名", "投屏时显示 CarPlay，第三行显示专辑，断开后还原", a.toggle(Prefs.METER_NAME), h = h)
-    setting("仪表图标", "仪表自带的 0 到 ${Meter.ICONS} 号，要先打开仪表音源名",
+    // 图标要先有音源名才用得上：音源名关着时不显示那一行
+    var icon = emptyList<View>()
+    setting("仪表音源名", "仪表显示 CarPlay 和专辑", Toggle(a, Prefs.on(Prefs.METER_NAME)) { on ->
+        Prefs[Prefs.METER_NAME] = if (on) 1 else 0
+        for (v in icon) v.visibility = if (on) View.VISIBLE else View.GONE
+    }, h = h)
+    setting("仪表图标", "仪表自带的 0 到 ${Meter.ICONS} 号",
         Stepper(a, Prefs[Prefs.METER_ICON], "", 0, Meter.ICONS, 1) { Prefs[Prefs.METER_ICON] = it }, h = h)
-    setting("仪表歌词", "音乐软件开着车载歌词时显示歌词，关着只显示歌名", a.toggle(Prefs.METER_LYRICS), h = h)
-    setting("播报降音", "播报时车机压低音乐，关着是直混；和原厂「导航混音」是同一项", a.toggle(Prefs.DUCK), h = h)
+    icon = listOf(getChildAt(childCount - 2), getChildAt(childCount - 1))
+    if (!Prefs.on(Prefs.METER_NAME)) for (v in icon) v.visibility = View.GONE
+    setting("仪表歌词", "有车载歌词时显示歌词，否则显示歌名", a.toggle(Prefs.METER_LYRICS), h = h)
+    setting("播报降音", "播报时压低音乐", a.toggle(Prefs.DUCK), h = h)
     setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL), h = h)
-    setting("双击暂停", "连按两下上一首，暂停或继续；单击上一首会慢 0.4 秒", a.toggle(Prefs.DOUBLE_PAUSE), h = h)
-    setting("语音键", "方向盘语音键唤起的助手", a.choice(Prefs.VOICE_KEY, arrayOf("Siri", "车机语音")), h = h)
-    setting("禁用腾讯语音", "省处理器，车机语音不能用；卸载本应用前先关掉", a.toggle(Prefs.NO_SPEECH), h = h)
-    setting("禁用爱趣听", "省处理器，车机自带音乐不能用；卸载本应用前先关掉", a.toggle(Prefs.NO_FLOW), h = h)
+    setting("双击暂停", "连按两下上一首暂停；上一首会慢 0.4 秒", a.toggle(Prefs.DOUBLE_PAUSE), h = h)
+    setting("语音键", "方向盘语音键叫 Siri 还是车机", a.choice(Prefs.VOICE_KEY, arrayOf("Siri", "车机语音")), h = h)
 })
 
+// 顺序：怎么连，什么时候打开，停用车机自带的应用；屏蔽激活页放最底下（用户 2026-12-27）
 fun basePage(a: MainActivity): Page = Page(a.col().apply {
     val h = 72
-    setting("开机自启", "车机上电后自动打开", a.toggle(Prefs.AUTO_START), true, h)
-    setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT), h = h)
-    setting("自动打开", "仪表或 MODE 键切到爱趣听时，打开 CamryPlay", a.toggle(Prefs.AUTO_OPEN), h = h)
-    setting("拦截 MODE", "CamryPlay 在前台或投屏时，方向盘 MODE 键不切音源", a.toggle(Prefs.BLOCK_MODE), h = h)
-    setting("断开蓝牙", "投屏时手机蓝牙连回来就断开，默认关", a.toggle(Prefs.STAY_CUT), h = h)
-    setting("开机打开 adb", "调试用，上电后 USB 口连电脑，不能接 U 盘；要开着开机自启", a.toggle(Prefs.BOOT_ADB), h = h)
-    setting("屏蔽 4G 激活页", "上电后不弹「请激活4G流量」和微信实名页，要开着开机自启；卸载本应用前先关掉", a.toggle(Prefs.NO_SIM_PAGE), h = h)
-    setting("顶栏", "显示车机顶部状态栏，默认关", a.toggle(Prefs.TOP_BAR), h = h)
-    setting("底栏", "显示车机底部的悬浮快捷条，默认关", a.toggle(Prefs.BOTTOM_BAR), h = h)
-    setting("热点频段", "5 GHz 更快，重新连接后生效", a.choice(Prefs.BAND, arrayOf("5 GHz", "2.4 GHz")), h = h)
-    setting("版本", "CamryPlay", a.label(BuildConfig.VERSION_NAME, 24, Theme.c.mu), h = h)
+    setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT), true, h)
+    setting("断开蓝牙", "投屏时手机蓝牙连回来就再断开", a.toggle(Prefs.STAY_CUT), h = h)
+    setting("热点频段", "5 GHz 更快，重连生效", a.choice(Prefs.BAND, arrayOf("5 GHz", "2.4 GHz")), h = h)
+    setting("开机自启", "车机上电后自动打开", a.toggle(Prefs.AUTO_START), h = h)
+    setting("自动打开", "仪表或 MODE 键切到爱趣听时打开", a.toggle(Prefs.AUTO_OPEN), h = h)
+    setting("拦截 MODE", "投屏时 MODE 键不切音源", a.toggle(Prefs.BLOCK_MODE), h = h)
+    setting("停用车机语音", "省处理器；卸载前先关", a.toggle(Prefs.NO_SPEECH), h = h)
+    setting("停用爱趣听", "省处理器；卸载前先关", a.toggle(Prefs.NO_FLOW), h = h)
+    setting("屏蔽激活页", "上电不弹 4G 激活和实名页；需开机自启，卸载前先关", a.toggle(Prefs.NO_SIM_PAGE), h = h)
 })
 
 /** 两列等宽的格子，每格一个 View。 */

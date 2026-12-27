@@ -152,11 +152,12 @@ class ScreensTest {
     @Test
     @Config(qualifiers = "w1280dp-h649dp-land-mdpi")
     fun tallPageScrollsToTheEnd() {
-        for (p in 3..5) {
+        // 「媒体」页音源名关着时少一行图标，放得下，不用滑
+        for (p in intArrayOf(3, 5)) {
             val s = scroller(p)
-            assertTrue(s.canScrollVertically(1))
+            assertTrue("第 $p 页 ${s.getChildAt(0).height} / ${s.height}", s.canScrollVertically(1))
             s.scrollTo(0, 10000)
-            assertFalse(s.canScrollVertically(1))
+            assertFalse("第 $p 页", s.canScrollVertically(1))
             assertEquals(s.getChildAt(0).height, s.scrollY + s.height)
         }
     }
@@ -326,7 +327,7 @@ class ScreensTest {
         MainActivity::class.java.getDeclaredField("topBar").apply { isAccessible = true }.setInt(a, 71)
         Prefs[Prefs.TOP_BAR] = 1
         val page = MainActivity::class.java.getDeclaredField("content").apply { isAccessible = true }.get(a) as ViewGroup
-        for ((i, h) in listOf(1 to 84, 2 to 84)) {
+        for ((i, h) in listOf(1 to 84, 2 to 72)) {
             a.show(i)
             shadowOf(Looper.getMainLooper()).idle()
             val rows = (page.getChildAt(0) as ScrollView).getChildAt(0) as ViewGroup

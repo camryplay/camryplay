@@ -56,6 +56,9 @@ private fun statusTab(a: MainActivity): View {
     }
     body.add(cols, MATCH, WRAP)
     body.space()
+    // 紧挨在「打开 adb」按钮上面：一个是现在开，一个是每次上电开
+    body.setting("开机 adb", "上电 15 秒后 USB 口连电脑，不能接 U 盘；需开机自启", a.toggle(Prefs.BOOT_ADB), h = 72)
+    body.add(View(a), 1, 14)
     val foot = a.row()
     val summary = foot.add(a.label("", 22, c.mu, 500), 0, WRAP, 1f)
 
