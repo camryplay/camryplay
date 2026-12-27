@@ -62,8 +62,8 @@ object Hotspot {
      * 然后撤掉防火墙放行、路由、地址，把网卡停用（不删，见上）。
      */
     private const val DOWN = "H='[h]ostapd .*$RUN/ap/'; kill $(pgrep -f \"\$H\"); i=0; while [ -n \"$(pgrep -f \"\$H\")\" ] && [ \$i -lt 20 ]; do sleep 0.1; i=$((i+1)); done; " +
-        "iptables -w -D CARNET_IN -i $IFACE -j ACCEPT; iptables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
-        "ip6tables -w -D CARNET_IN -i $IFACE -j ACCEPT; ip6tables -w -D CARNET_OUT -o $IFACE -j ACCEPT; " +
+        "iptables -w -D INPUT -i $IFACE -j ACCEPT; iptables -w -D OUTPUT -o $IFACE -j ACCEPT; " +
+        "ip6tables -w -D INPUT -i $IFACE -j ACCEPT; ip6tables -w -D OUTPUT -o $IFACE -j ACCEPT; " +
         "ndc network route remove local $IFACE 192.168.50.0/24; ndc network route remove local $IFACE fe80::/64; " +
         "ndc network interface remove local $IFACE; ifconfig $IFACE 0.0.0.0; ifconfig $IFACE down; $RESUME"
 
@@ -100,13 +100,14 @@ object Hotspot {
     /**
      * 不用等系统 Wi-Fi 的准备：上电时它要开三四秒，趁这时候先做。
      * hostapd 一启动就把自己降成 wifi 用户，读不了 app 的私有文件，所以先把配置抄进一个只有 wifi 用户能进的子目录
-     * （还在 app 自己的目录里，别的应用读不到密码）。车机的防火墙默认全拦，在它的两条链上放行我们的网卡（v4、v6 各一套），
+     * （还在 app 自己的目录里，别的应用读不到密码）。车机的防火墙默认全拦，在最外层放行我们的网卡（v4、v6 各一套）：
+     * 不加在原厂的 CARNET_IN、CARNET_OUT 上，每次上电它会清空那两条链再重填，我们的就没了（2026-12-27 台架证实）。
      * 规则只认名字，网卡还没建也能加。在系统里把它登记成本地网络也一样（不登记的话，回给手机的包会被送去 4G）：
      * 这一条系统要连带改两套防火墙，是配地址那几条里最重的，也放在这里做。
      */
     internal const val PREPARE = "cd $RUN || exit 1; rm -f addressed; mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
-        "iptables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && iptables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT && " +
-        "ip6tables -w -I CARNET_IN 1 -i $IFACE -j ACCEPT && ip6tables -w -I CARNET_OUT 1 -o $IFACE -j ACCEPT && " +
+        "iptables -w -I INPUT 1 -i $IFACE -j ACCEPT && iptables -w -I OUTPUT 1 -o $IFACE -j ACCEPT && " +
+        "ip6tables -w -I INPUT 1 -i $IFACE -j ACCEPT && ip6tables -w -I OUTPUT 1 -o $IFACE -j ACCEPT && " +
         "ndc network interface add local $IFACE"
 
     /**
