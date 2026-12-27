@@ -112,39 +112,28 @@ class BootTest {
         assertFalse("还原了", f("holding").getBoolean(FlowPage))
     }
 
-    /** 上电后自动把 USB 口切到 adb；同一次上电只切一次；开关关着不切。 */
+    /** 开关开着：上电 5 秒后把 USB 口切到 adb，同一次上电只切一次。关着不切。 */
     @Test
-    fun opensAdbOnPowerOnWhenSwitchedOn() {
+    fun opensAdbOnceAWhileAfterPowerOn() {
         val called = java.util.concurrent.Semaphore(0)
         val was = Boot.adb
         Boot.adb = { called.release(); null }
+        fun pass(ms: Long) = ShadowLooper.idleMainLooper(ms, TimeUnit.MILLISECONDS)
         try {
-            Prefs[Prefs.BOOT_ADB] = 0
-            set("openedAt", 0L)
-            opened(Intent.ACTION_BOOT_COMPLETED)
-            assertFalse("关着不切", called.tryAcquire(300, TimeUnit.MILLISECONDS))
+            Boot().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+            pass(Boot.ADB_MS * 2)
+            assertFalse("关着不切", called.tryAcquire(200, TimeUnit.MILLISECONDS))
 
             Prefs[Prefs.BOOT_ADB] = 1
             set("openedAt", 0L)
-            opened(Intent.ACTION_BOOT_COMPLETED)
-            assertTrue("上电自动切到 adb", called.tryAcquire(3, TimeUnit.SECONDS))
+            Boot().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
             Boot().onReceive(app, Intent(Boot.RESUME))
-            assertFalse("同一次上电不重复", called.tryAcquire(300, TimeUnit.MILLISECONDS))
-        } finally {
-            Boot.adb = was
-        }
-    }
-
-    /** 上电打开 adb 后，隔 5 秒再打开一次。 */
-    @Test
-    fun opensAdbAgainAfterTheDelay() {
-        val called = java.util.concurrent.Semaphore(0)
-        val was = Boot.adb
-        Boot.adb = { called.release(); null }
-        try {
-            Boot.autoAdb(50L)
-            assertTrue("第一次", called.tryAcquire(3, TimeUnit.SECONDS))
-            assertTrue("隔一会儿再打开一次", called.tryAcquire(3, TimeUnit.SECONDS))
+            pass(Boot.ADB_MS - 100)
+            assertFalse("刚上电先不切", called.tryAcquire(200, TimeUnit.MILLISECONDS))
+            pass(100)
+            assertTrue("到时间切", called.tryAcquire(3, TimeUnit.SECONDS))
+            pass(Boot.ADB_MS * 2)
+            assertFalse("只切一次", called.tryAcquire(200, TimeUnit.MILLISECONDS))
         } finally {
             Boot.adb = was
         }

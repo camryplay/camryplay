@@ -198,11 +198,11 @@ fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
 fun basePage(a: MainActivity): Page = Page(a.col().apply {
     val h = 72
     setting("开机自启", "车机上电后自动打开", a.toggle(Prefs.AUTO_START), true, h)
-    setting("开机打开 adb", "调试用，上电后 USB 口连电脑，不能接 U 盘；要开着开机自启", a.toggle(Prefs.BOOT_ADB), h = h)
     setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT), h = h)
     setting("自动打开", "仪表或 MODE 键切到爱趣听时，打开 CamryPlay", a.toggle(Prefs.AUTO_OPEN), h = h)
     setting("拦截 MODE", "CamryPlay 在前台或投屏时，方向盘 MODE 键不切音源", a.toggle(Prefs.BLOCK_MODE), h = h)
     setting("断开蓝牙", "投屏时手机蓝牙连回来就断开，默认关", a.toggle(Prefs.STAY_CUT), h = h)
+    setting("开机打开 adb", "调试用，上电后 USB 口连电脑，不能接 U 盘；要开着开机自启", a.toggle(Prefs.BOOT_ADB), h = h)
     setting("屏蔽 4G 激活页", "上电后不弹「请激活4G流量」和微信实名页，要开着开机自启；卸载本应用前先关掉", a.toggle(Prefs.NO_SIM_PAGE), h = h)
     setting("顶栏", "显示车机顶部状态栏，默认关", a.toggle(Prefs.TOP_BAR), h = h)
     setting("底栏", "显示车机底部的悬浮快捷条，默认关", a.toggle(Prefs.BOTTOM_BAR), h = h)
