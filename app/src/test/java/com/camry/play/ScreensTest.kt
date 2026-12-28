@@ -467,6 +467,21 @@ class ScreensTest {
         Session.end()
     }
 
+    /** 口子过流后没电：接手机的样子时把电打开，切成 adb 时不碰，有电时不碰。 */
+    @Test
+    fun aDeadPortGetsItsPowerBack() {
+        val ran = ArrayList<String>()
+        fun port(sel: String, vbus: String) = Wired.repower({ if ("gpio34" in it) sel else vbus }, { ran.add(it); null })
+        assertFalse("有电", port("0", "1"))
+        assertFalse("切成 adb 了，电脑在供电", port("1", "0"))
+        assertFalse("读不到", port("无", "无"))
+        assertTrue(ran.isEmpty())
+        assertTrue(port("0", "0"))
+        assertEquals(1, ran.size)
+        assertTrue("命令里再确认一遍不是 adb", "gpio34" in ran[0] && ran[0].endsWith("echo 1 > /sys/class/gpio/gpio111/value"))
+        assertFalse("没开成", Wired.repower({ "0" }, { "命令没有成功" }))
+    }
+
     /** 名字从投屏那边来，只在有线时用。没插 iPhone 时点重试不走有线。 */
     @Test
     fun wiredLearnsThePhoneNameAndRetryNeedsACable() {

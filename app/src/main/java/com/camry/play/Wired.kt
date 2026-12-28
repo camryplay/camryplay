@@ -103,6 +103,7 @@ internal object Wired {
         }
         tried = false
         retries = 0
+        power()
         check(app)
         return busy
     }
@@ -311,9 +312,42 @@ internal object Wired {
         for (i in 0 until 100) if (running) Thread.sleep(200)
         if (running) return "有线还没停下来"
         // 插手机没反应时，靠这一行分清是口子没电还是没认到手机
-        Logs.core("切到 adb 之前：供电 ${sys("class/gpio/gpio111/value")}，选择 ${sys("class/gpio/gpio34/value")}，主机总线 ${sys("bus/usb/devices/usb1/power/runtime_status")}")
+        Logs.core("切到 adb 之前：供电 ${sys(VBUS)}，选择 ${sys(SEL)}，主机总线 ${sys("bus/usb/devices/usb1/power/runtime_status")}")
         return Root.adb()
     }
+
+    @Volatile
+    private var looking = false
+
+    /**
+     * 口子没电就把电打开。过流以后系统把供电关了，不会自己再开，插什么都没有反应，以前只有点「打开 adb」或重启才好
+     * （台架上四次；2026-12-28 那次是拔了电脑线 10 秒后内核报过流，之后插 iPhone 没反应）。
+     * 界面回到前面、用户点连接或重试时看一眼。我们自己正在切换时不看：那时断电是有意的。
+     * 要读文件、跑 root 命令，自己起一条线程，看完就退。
+     */
+    fun power() {
+        if (!Prefs.on(Prefs.WIRED) || busy || looking) return
+        looking = true
+        Thread({
+            try {
+                repower()
+            } finally {
+                looking = false
+            }
+        }, "usb-power").start()
+    }
+
+    /** 只在口子是接手机的样子（选择是 0）时开：切成 adb 时是电脑在供电，两边对着供电就是过流。返回开了没有。 */
+    internal fun repower(read: (String) -> String = ::sys, run: (String) -> String? = Root::run): Boolean {
+        if (read(SEL) != "0" || read(VBUS) != "0") return false
+        // 命令里再看一遍：这中间可能刚好切成了 adb
+        val why = run("[ \"$(cat /sys/$SEL)\" = 0 ] && echo 1 > /sys/$VBUS")
+        if (why == null) Logs.warn("USB 口没有供电，重新打开了（多半是过流后被系统关掉的）") else Logs.warn("USB 口没有供电，没能打开：$why")
+        return why == null
+    }
+
+    private const val SEL = "class/gpio/gpio34/value"
+    private const val VBUS = "class/gpio/gpio111/value"
 
     private fun sys(path: String) = try {
         java.io.File("/sys/$path").readText().trim()

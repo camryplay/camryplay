@@ -130,6 +130,7 @@ class MainActivity : Activity() {
         Video.front = true
         FlowPage.moved()
         Audio.back()
+        Wired.power()       // 口子过流后没电的话，这时把电打开
         Car.readDuck { duckChanged() }   // 用户可能刚在原厂的声音设置里改过
     }
 
