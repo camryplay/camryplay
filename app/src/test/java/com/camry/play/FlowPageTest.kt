@@ -75,6 +75,9 @@ class FlowPageTest {
     @Before
     fun connect() {
         Prefs.init(RuntimeEnvironment.getApplication())
+        // 别的测试启动过整个 app 的话，它的监听还在：我们一改开关，车机线程就同时也去写表，和这里撞上
+        @Suppress("UNCHECKED_CAST")
+        Prefs.unlisten(FlowPage::class.java.getDeclaredField("changed").apply { isAccessible = true }.get(FlowPage) as (Pref) -> Unit)
         Prefs[Prefs.AUTO_OPEN] = 1
         Video.front = false
         set("manager", manager)
