@@ -111,6 +111,12 @@ object Hotspot {
         "ndc network interface add local $IFACE"
 
     /**
+     * 等系统的网卡出现（最多 6 秒），再等 0.2 秒。系统开 Wi-Fi 时，网卡出来以后还要固定睡 1 秒才报告开好，
+     * 这段时间芯片已经能建热点的网卡了（2026-12-27 台架：0.2 秒比 0、0.5、0.6 都好）。
+     */
+    internal const val EARLY = "i=0; while [ ! -e $NET/wlan0 ]; do [ \$i -lt 60 ] || exit 1; sleep 0.1; i=$((i+1)); done; sleep 0.2"
+
+    /**
      * hostapd 自己转到后台。它的输出进系统日志，不进文件。
      * 5 GHz 也按 20 MHz 起：按 40 MHz 起的话它开播前要自己先扫一遍邻居，芯片停着扫描就起不来（实测 5 次成 0 次），
      * 放开又会撞上车机的扫描，晚两三秒。开播以后再切（[WIDEN]）。
@@ -258,7 +264,10 @@ object Hotspot {
                         Bluetooth.proceed()
                         val car = RealCar()
                         val why = prepare(File(app.filesDir, "run"), conf(), car)
+                        val there = why == null && car.root(EARLY) == null
                         Logs.core("热点先准备着：${car.steps}${why ?: "好了"}")
+                        // 系统的网卡一出现就起，不等它报告开好：中间它固定要睡 1 秒。没起成的话等它开好照常再起
+                        if (there) bring(app, early = true)
                     }
                 } else {
                     // 白准备了：放行的规则撤掉
@@ -401,6 +410,7 @@ object Hotspot {
                 WAIT -> "等上次收拾"
                 STOP -> "收拾"
                 PREPARE -> "准备"
+                EARLY -> "等网卡出现"
                 IFACE_UP -> "网卡"
                 HOSTAPD -> "hostapd"
                 WIDEN -> "切 40 MHz"
@@ -429,7 +439,7 @@ object Hotspot {
         }
     }
 
-    private fun bring(app: Context) {
+    private fun bring(app: Context, early: Boolean = false) {
         val t = SystemClock.uptimeMillis()
         val band5 = Prefs[Prefs.BAND] == 0
         problem = ""
@@ -447,6 +457,10 @@ object Hotspot {
             Bluetooth.proceed()
             Share.sync(app)
             onChange?.run()
+        } else if (early) {
+            // 接着等系统开好：蓝牙那边照常走
+            started = true
+            Logs.core("热点提前起没成（$why），等系统开好 Wi-Fi 再起")
         } else {
             state = "-$why"
             dhcpState = "-热点没起来"
