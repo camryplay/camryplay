@@ -179,8 +179,9 @@ class BluetoothTest {
         Prefs[Prefs.STAY_CUT] = 0
         Prefs.lastPhone = ""
         for (d in 4..5) Prefs.met("02:00:00:00:00:0$d", true)
-        for (f in arrayOf("dialing", "again", "wary", "registered", "wanted", "rebuilt", "redial", "cancelled", "expecting", "patient", "casting")) field(f).setBoolean(null, false)
+        for (f in arrayOf("dialing", "again", "wary", "registered", "wanted", "rebuilt", "redial", "cancelled", "expecting", "patient", "casting", "fragile")) field(f).setBoolean(null, false)
         field("dialedAt").setLong(null, Long.MIN_VALUE / 2)
+        field("cutAt").setLong(null, Long.MIN_VALUE / 2)
         field("near").setInt(null, 0)
         field("parted").setInt(null, 0)
         field("called").setInt(null, 0)
@@ -1007,15 +1008,74 @@ class BluetoothTest {
         assertEquals(listOf(4), calls)
     }
 
-    /** 投屏中蓝牙服务死了又起来，手机跟着连回来：照样断。 */
+    /** 投屏中蓝牙服务死了又起来，不是断开弄的，手机自己连回来：照样断。 */
     @Test
     fun cutsAgainAfterTheDaemonRestarts() {
         Prefs[Prefs.STAY_CUT] = 1
         casting(4)
+        settle(10_000)
         die(Daemon())
+        assertEquals("投屏中不去叫它", emptyList<Int>(), calls)
         daemon!!.phoneUp(4)
         settle(1000)
         assertEquals(listOf(4, 4), cuts)
+        assertEquals("不当成新来的手机去连串口", 1, dials)
+    }
+
+    /** 一断开手机蓝牙服务就死的车：这次投屏只断一次，也不去叫手机，结束了才连回来。下次投屏再试。 */
+    @Test
+    fun aCutThatKillsTheDaemonIsNotRepeated() {
+        Prefs[Prefs.STAY_CUT] = 1
+        casting(4)
+        settle(1200)
+        die(Daemon())
+        settle(60_000)
+        assertEquals("投屏中不去叫它", emptyList<Int>(), calls)
+        for (i in 1..3) {
+            daemon!!.phoneUp(4)
+            settle(5000)
+            daemon!!.phoneDown(4)
+        }
+        assertEquals("自己连回来也不再断", listOf(4), cuts)
+        assertEquals(1, dials)
+        Bluetooth.rejoin()
+        settle()
+        assertEquals("结束了连回来", listOf(4), calls)
+        assertEquals(-1, Undo.of(app).noted(Undo.PARTED))
+        daemon!!.phoneUp(4)
+        Bluetooth.part()
+        settle()
+        assertEquals("下次投屏照常断", listOf(4, 4), cuts)
+    }
+
+    /** 投屏中死的，重启后配对表晚一步才来：也不去叫手机，它自己连回来不当成新来的。 */
+    @Test
+    fun aDaemonThatComesBackEmptyMidCastCallsNobody() {
+        casting(4)
+        settle(1200)
+        die(Daemon().apply { loaded = false })
+        daemon!!.loaded = true
+        daemon!!.tell(0x69, 0)
+        settle(60_000)
+        assertEquals(emptyList<Int>(), calls)
+        daemon!!.phoneUp(4)
+        assertEquals(1, dials)
+    }
+
+    /** 蓝牙服务还没回来投屏就结束了：回来以后再连。 */
+    @Test
+    fun theCastEndsBeforeTheDaemonIsBack() {
+        casting(4)
+        daemon = null
+        Bluetooth.binderDied()
+        settle()
+        Bluetooth.rejoin()
+        settle()
+        assertEquals(emptyList<Int>(), calls)
+        daemon = Daemon()
+        settle(5000)
+        assertEquals(listOf(4), calls)
+        assertEquals(-1, Undo.of(app).noted(Undo.PARTED))
     }
 
     /** 投屏中才打开开关：正连着的马上断。不在投屏时拨它什么都不做。 */
@@ -1346,8 +1406,8 @@ class BluetoothTest {
             override fun service(): IBinder? = null
             override fun root(cmd: String): String? { File(dir, "btreg.txt").writeText(s); return null }
         })
-        assertEquals(null, result("guard 补上了\nok 补登记了\n"))
-        assertEquals(null, result("guard 补不上，不认识这一版蓝牙库\nok 早就登记了\n"))
+        assertEquals(null, result("guard 连串口：补上了\nguard 断开手机：补上了\nok 补登记了\n"))
+        assertEquals(null, result("guard 断开手机：补不上，不认识这一版蓝牙库\nok 早就登记了\n"))
         assertEquals("蓝牙库还没初始化", result("guard 补上了\nno 蓝牙库还没初始化\n"))
         assertTrue(result("guard 补上了\n")!!.startsWith("补登记的程序没有跑起来"))
     }

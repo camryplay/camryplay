@@ -294,6 +294,12 @@ internal object Bluetooth : IBinder.DeathRecipient {
         // 上次没来得及收的：还连着的串口、没改回去的设定
         val closing = leftover()
         giveBack()
+        // 投屏中蓝牙服务死了又起来：不去连手机，等投屏结束（[rejoin]）。不然连上又断开，有的车一断服务又死，没完没了
+        if (casting) {
+            phones()
+            near = if (parted > 0 && !blank) parted else here()     // 它自己连回来时不当成新来的手机去连串口
+            return
+        }
         // 上次投屏断开了蓝牙电话，没来得及连回去
         val left = Undo.of(app).noted(Undo.PARTED)
         queue(if (left > 0) left else device(address))
@@ -544,15 +550,32 @@ internal object Bluetooth : IBinder.DeathRecipient {
      */
     private const val CUT_MS = 1000L
 
+    /**
+     * 有的车一断开手机，蓝牙服务就跟着死（一台车 18 次断开死了 18 次，多数在 1 秒左右，最慢 2.6 秒；
+     * 别的车没有）。原因是蓝牙库的一处漏洞，btreg 已经在内存里补上；这里防的是没补上、或者还有别的死法。断开后这么久之内死的算是断开弄的，这次投屏不再断。
+     */
+    private const val FATAL_MS = 5000L
+
+    /** 上一次断开手机的时刻。 */
+    private var cutAt = NEVER
+
+    /** 这次投屏里断开手机把蓝牙服务弄死过。 */
+    private var fragile = false
+
     /** 断开手机的蓝牙电话。先记一笔：app 没了的话下次启动时连回去。 */
     private val cut = Runnable {
         val dev = here()
         if (!casting || dev <= 0) return@Runnable
+        if (fragile) {
+            Logs.core("这次投屏断开手机时蓝牙服务死过，不再断")
+            return@Runnable
+        }
         // 已经断开过一台的，记录留给它：投屏结束要连回来的是它
         if (parted == 0) {
             if (!Undo.of(app).note(Undo.PARTED, dev)) return@Runnable
             parted = dev
         }
+        cutAt = SystemClock.uptimeMillis()
         val r = call(DEVICE_DISCONNECT, { it.writeInt(dev) }) {}
         Logs.core("投屏期间断开手机的蓝牙电话和音乐，结果 $r")
         if (r != 0 && parted == dev) {
@@ -582,6 +605,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
     fun rejoin() {
         bt?.post {
             casting = false
+            fragile = false
             bt?.removeCallbacks(cut)
             val dev = if (parted > 0) parted else if (here() == 0 && paging == 0) device(last()) else 0
             parted = 0
@@ -1162,8 +1186,10 @@ internal object Bluetooth : IBinder.DeathRecipient {
             registered = false
             paged(0)
             near = 0
-            parted = 0
-            if (SystemClock.uptimeMillis() - dialedAt < BLAME_MS) wary = true
+            if (!casting) parted = 0                            // 投屏中留着，结束时要连回来的是它
+            val now = SystemClock.uptimeMillis()
+            if (casting && now - cutAt < FATAL_MS) fragile = true
+            if (now - dialedAt < BLAME_MS) wary = true
             missed("车机的蓝牙服务重启了")
             closed("车机的蓝牙服务重启了")
             retries = 0
@@ -1187,7 +1213,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
         } catch (e: IOException) {
             emptyList()
         }
-        // 前面可能有一行「guard」：防崩溃补上了没有。没补上不影响连接，只是连失败时蓝牙服务会死一次
+        // 前面可能有几行「guard」：防崩溃补上了没有。没补上不影响连接，只是连串口失败、断开手机时蓝牙服务可能会死
         for (l in lines) if (l.startsWith("guard ")) Logs.core("蓝牙防崩溃：${l.substring(6)}")
         val line = lines.lastOrNull().orEmpty().trim()
         return when {
