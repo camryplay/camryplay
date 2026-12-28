@@ -614,15 +614,26 @@ static int attach(void) {
  * 一直等到手机走了或者 app 没了。只等通知，2 秒看一次是防漏。
  * 刚连上时手机会断开又连上，等 3 秒；10 秒以后等 2 秒（台架上断了又回来的，最久隔了 0.8 秒）。
  * 刚连上 8 秒里掉到 5 次就不等了：自己缓过来的多半掉 4 次以内，再多的会一直掉，从头来反而能好（2026-12-26 台架）。
+ * 总线一直没动静（suspended）到 SILENT 毫秒就是线拔了，不用等满：手机还插着的话，掉了很快会来复位，状态会变。
+ * 台架日志里掉了又回来的 274 次，中间连续没动静最长的一段，271 次不超过 0.45 秒，另外 3 次 2.2～2.5 秒，都在刚连上
+ * 8 秒内；拔线的 110 次从头到尾都是没动静（2026-12-28 统计）。车机自己供着电，拔线看不到掉电，只有这一个信号。
  */
+enum { SILENT = 700 };
+
 static void hold(void) {
     int s = open(STATE, O_RDONLY | O_CLOEXEC), away = 0;
-    long from = ms();
+    long from = ms(), silent = 0; /* silent：从哪一刻起一直没动静，0 是有动静 */
     while (!stop && away < (ms() - from < 10000 ? 30 : 20) && !shaky) {
         char t[32];
         struct pollfd p[2] = {{.fd = app, .events = POLLRDHUP}, {.fd = s, .events = POLLPRI}};
         get(STATE, t, sizeof t);
         away = strcmp(t, "configured") ? away + 1 : 0;
+        if (strcmp(t, "suspended")) silent = 0;
+        else if (!silent) silent = ms();
+        else if (ms() - silent >= SILENT) {
+            say("总线 %ld 毫秒没有动静，线拔了", ms() - silent);
+            break;
+        }
         look();
         shaky = drops >= (ms() - from < 8000 ? 5 : 10);
         if (away) usleep(100000);
