@@ -9,15 +9,15 @@ import android.os.Parcel
 import android.os.RemoteException
 
 /**
- * 投屏时切到爱趣听的音源（仪表上叫 CarPlay），只出来我们的界面：原厂的音频应用这时会去打开爱趣听，
- * 不拦的话它先盖上来，[Boot.flow] 再跳回去，看着就是闪几下。跟着「自动打开」开关走。
+ * 切到爱趣听的音源（投屏时仪表上叫 CarPlay），只出来我们的界面，不管在不在投屏：原厂的音频应用这时会去打开爱趣听，
+ * 不拦的话它先盖上来，[Boot.flow] 再跳回去，看着就是闪几下。跟着「仪表音源名」走：关着就不拦。
  *
  * 原厂打开哪个应用，都问页面管理（CarModeService）的一张表，它有接口能给某一页另写一条。我们把「爱趣听」那条写成：
- * - 我们不在前面：打开我们。原厂桌面上的爱趣听，投屏时点开也是我们。
+ * - 我们不在前面：打开我们。原厂桌面上的爱趣听，点开也是我们。
  * - 我们在前面：包名空着，它打不开，什么都不出来。写成打开我们的话，它等不到页面变化，要卡满 5 秒，这期间别的页面切不过去。
- * - 不在投屏，或者开关关着：擦掉，爱趣听照原样打开。
+ * - 开关关着：擦掉，爱趣听照原样打开。
  *
- * 爱趣听被禁用、卸载了也一样用。表在它的内存里，断电就没了；投屏中途我们没了，下次启动时擦掉。
+ * 爱趣听被禁用、卸载了也一样用。表在它的内存里，断电就没了；我们中途没了，下次启动时重新写。
  * 对它的调用都在车机线程上，只在上面三种情况互相变的时候调一次。
  *
  * 同一张表也用来在上电时挡住原厂桌面，见 [hold]。
@@ -44,12 +44,11 @@ internal object FlowPage : ServiceConnection {
     internal const val US = 2
 
     @Volatile private var manager: IBinder? = null
-    @Volatile private var casting = false
     @Volatile private var holding = false
     private var held: (() -> Unit)? = null      // 挡好了告诉谁。在锁里动
     private var now = -1        // 现在写着哪一种，-1 是不知道。只在车机线程上动
 
-    private val changed: (Pref) -> Unit = { if (it === Prefs.AUTO_OPEN) sync() }
+    private val changed: (Pref) -> Unit = { if (it === Prefs.METER_NAME) sync() }
 
     /** app 启动时在主线程调一次。 */
     fun start(context: Context) {
@@ -64,16 +63,8 @@ internal object FlowPage : ServiceConnection {
         if (!ok) Logs.warn("连不上原厂的页面管理，切到爱趣听时它会先出来")
     }
 
-    /** 投屏开始、结束。 */
-    fun cast(on: Boolean) {
-        casting = on
-        sync()
-    }
-
     /** 我们到了前面，或者离开了。 */
-    fun moved() {
-        if (casting) sync()
-    }
+    fun moved() = sync()
 
     /** 连上了，或者它重启过：表里是什么不知道，重新写。 */
     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -168,7 +159,7 @@ internal object FlowPage : ServiceConnection {
     /** 表里不是现在该有的样子就改。 */
     internal fun push() {
         val to = manager ?: return
-        val want = if (!casting || !Prefs.on(Prefs.AUTO_OPEN)) STOCK else if (Video.front) NOTHING else US
+        val want = if (!Prefs.on(Prefs.METER_NAME)) STOCK else if (Video.front) NOTHING else US
         if (want == now) return
         try {
             if (write(to, FLOW, want)) now = want else Logs.warn("原厂的页面表里没有我们那一页")

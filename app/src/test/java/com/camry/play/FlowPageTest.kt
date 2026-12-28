@@ -78,11 +78,10 @@ class FlowPageTest {
         // 别的测试启动过整个 app 的话，它的监听还在：我们一改开关，车机线程就同时也去写表，和这里撞上
         @Suppress("UNCHECKED_CAST")
         Prefs.unlisten(FlowPage::class.java.getDeclaredField("changed").apply { isAccessible = true }.get(FlowPage) as (Pref) -> Unit)
-        Prefs[Prefs.AUTO_OPEN] = 1
+        Prefs[Prefs.METER_NAME] = 1
         Video.front = false
         set("manager", manager)
         set("now", -1)
-        set("casting", false)
         set("holding", false)
         set("held", null)
     }
@@ -91,25 +90,29 @@ class FlowPageTest {
     fun leave() {
         connect()
         set("manager", null)
+        Prefs[Prefs.METER_NAME] = Prefs.METER_NAME.def
     }
 
-    private fun page(casting: Boolean, front: Boolean = false): String? {
-        set("casting", casting)
+    private fun page(front: Boolean = false): String? {
         Video.front = front
         FlowPage.push()
         return manager.page
     }
 
+    /** 「仪表音源名」开着：爱趣听那一页指向我们，不看在不在投屏。 */
     @Test
-    fun pointsAtUsOnlyWhileCasting() {
-        assertNull("刚启动先擦掉上次留下的", page(casting = false))
-        assertEquals("com.gtmc.app.fengyunyx.b819", page(casting = true))
+    fun pointsAtUsWhileTheSwitchIsOn() {
+        Prefs[Prefs.METER_NAME] = 0
+        assertNull("刚启动先擦掉上次留下的", page())
+        Prefs[Prefs.METER_NAME] = 1
+        assertEquals("com.gtmc.app.fengyunyx.b819", page())
         assertEquals("后面几项照抄", 77, manager.tail)
-        assertEquals("我们在前面：什么都不打开", "", page(casting = true, front = true))
-        assertEquals("com.gtmc.app.fengyunyx.b819", page(casting = true))
-        assertNull("投屏结束，爱趣听照旧", page(casting = false))
+        assertEquals("我们在前面：什么都不打开", "", page(front = true))
+        assertEquals("com.gtmc.app.fengyunyx.b819", page())
+        Prefs[Prefs.METER_NAME] = 0
+        assertNull("关掉开关，爱趣听照旧", page())
         assertEquals(5, manager.writes.size)
-        page(casting = false, front = true)
+        page(front = true)
         assertEquals("没变就不去写", 5, manager.writes.size)
     }
 
@@ -151,29 +154,20 @@ class FlowPageTest {
     }
 
     @Test
-    fun followsTheSwitch() {
-        page(casting = true)
-        Prefs[Prefs.AUTO_OPEN] = 0
-        assertNull(page(casting = true))
-        Prefs[Prefs.AUTO_OPEN] = 1
-        assertEquals("com.gtmc.app.fengyunyx.b819", page(casting = true))
-    }
-
-    @Test
     fun triesAgainWhenOurPageIsNotThereYet() {
         manager.known = false
-        page(casting = true)
+        page()
         assertEquals("没有我们那一条就不写", 0, manager.writes.size)
         manager.known = true
-        assertEquals("com.gtmc.app.fengyunyx.b819", page(casting = true))
+        assertEquals("com.gtmc.app.fengyunyx.b819", page())
     }
 
     @Test
     fun survivesWithoutTheService() {
         set("manager", null)
-        page(casting = true)
+        page()
         set("manager", object : Binder() {})     // 接口对不上
-        page(casting = true)
+        page()
         assertEquals(0, manager.writes.size)
     }
 }

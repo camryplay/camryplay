@@ -41,6 +41,7 @@ class BootTest {
     @After
     fun restore() {
         Boot.showing = showing
+        Prefs[Prefs.METER_NAME] = Prefs.METER_NAME.def
     }
 
     private fun set(name: String, v: Any) = Boot::class.java.getDeclaredField(name).apply { isAccessible = true }.set(null, v)
@@ -201,9 +202,9 @@ class BootTest {
             return false
         }
         Boot.showing = { false }
-        Prefs[Prefs.AUTO_OPEN] = 0
+        Prefs[Prefs.METER_NAME] = 0
         assertFalse("开关关着", picked())
-        Prefs[Prefs.AUTO_OPEN] = 1
+        Prefs[Prefs.METER_NAME] = 1
         Video.front = true
         assertFalse("已经在前台", picked())
         Video.front = false

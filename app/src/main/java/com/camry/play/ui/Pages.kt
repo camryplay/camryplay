@@ -196,7 +196,7 @@ fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
     setting("仪表曲目", "歌名和歌手显示到仪表", a.toggle(Prefs.METER_TRACK), true, h)
     // 图标要先有音源名才用得上：音源名关着时不显示那一行
     var icon = emptyList<View>()
-    setting("仪表音源名", "仪表显示 CarPlay 和专辑", Toggle(a, Prefs.on(Prefs.METER_NAME)) { on ->
+    setting("仪表音源名", "投屏时显示 CarPlay 和专辑；切到爱趣听就打开本应用", Toggle(a, Prefs.on(Prefs.METER_NAME)) { on ->
         Prefs[Prefs.METER_NAME] = if (on) 1 else 0
         for (v in icon) v.visibility = if (on) View.VISIBLE else View.GONE
     }, h = h)
@@ -211,14 +211,13 @@ fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
     setting("语音键", "方向盘语音键叫 Siri 还是车机", a.choice(Prefs.VOICE_KEY, arrayOf("Siri", "车机语音")), h = h)
 })
 
-// 顺序：怎么连，什么时候打开，停用车机自带的应用；屏蔽激活页放最底下（用户 2026-12-27）
+// 顺序：开机自启、自动连接在最前（用户 2026-12-28），再是怎么连，停用车机自带的应用；屏蔽激活页放最底下（用户 2026-12-27）
 fun basePage(a: MainActivity): Page = Page(a.col().apply {
     val h = 72
-    setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT), true, h)
+    setting("开机自启", "车机上电后自动打开", a.toggle(Prefs.AUTO_START), true, h)
+    setting("自动连接", "发现上次的手机时自动连接", a.toggle(Prefs.AUTO_CONNECT), h = h)
     setting("断开蓝牙", "投屏时手机蓝牙连回来就再断开", a.toggle(Prefs.STAY_CUT), h = h)
     setting("热点频段", "5 GHz 更快，重连生效", a.choice(Prefs.BAND, arrayOf("5 GHz", "2.4 GHz")), h = h)
-    setting("开机自启", "车机上电后自动打开", a.toggle(Prefs.AUTO_START), h = h)
-    setting("自动打开", "仪表或 MODE 键切到爱趣听时打开", a.toggle(Prefs.AUTO_OPEN), h = h)
     setting("拦截 MODE", "投屏时 MODE 键不切音源", a.toggle(Prefs.BLOCK_MODE), h = h)
     setting("停用车机语音", "省处理器；卸载前先关", a.toggle(Prefs.NO_SPEECH), h = h)
     setting("停用爱趣听", "省处理器；卸载前先关", a.toggle(Prefs.NO_FLOW), h = h)

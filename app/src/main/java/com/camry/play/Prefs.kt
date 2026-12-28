@@ -24,11 +24,10 @@ object Prefs {
     val AUTO_START = Pref("auto_start", 1)
     val BOOT_ADB = Pref("boot_adb", 0)         // 上电后自动把 USB 口切到 adb，重启后也能连电脑。开着时口子不能接 U 盘
     val METER_TRACK = Pref("meter_track", 1)   // 仪表曲目
-    val METER_NAME = Pref("meter_name", 0)     // 仪表媒体页的名字改成 CarPlay，第三行填专辑。关着就完全不动仪表服务的内存，见 [Meter]
+    val METER_NAME = Pref("meter_name", 0)     // 仪表媒体页的名字改成 CarPlay，第三行填专辑，见 [Meter]；切到爱趣听就打开我们的界面，见 [Boot.flow]。关着就完全不动仪表服务的内存，爱趣听也照旧
     val METER_LYRICS = Pref("meter_lyrics", 0) // 音乐软件把歌词放进歌名时显示歌词；关着换回歌名
     val METER_ICON = Pref("meter_icon", 12)    // 仪表媒体页的图标编号，METER_NAME 开着才有用
     val VOICE_KEY = Pref("voice_key", 0)       // 0 Siri 1 车机语音
-    val AUTO_OPEN = Pref("auto_open", 1)       // 用户切到爱趣听时打开我们的界面，见 [Boot.flow]
     val BLOCK_MODE = Pref("block_mode", 0)     // 在前台或投屏时拦下方向盘 MODE 键
     val DUCK = Pref("duck", 1)                 // 播报降音。以车机里的实际情况为准，见 [Car.readDuck]
     val NO_SPEECH = Pref("no_speech", 0)       // 禁用腾讯语音。这两项以系统里的实际情况为准，见 [Stock]

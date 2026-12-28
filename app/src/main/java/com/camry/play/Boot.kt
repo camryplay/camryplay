@@ -11,7 +11,7 @@ import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 自己打开我们的界面：车机上电后（设置里的「开机自启」），用户切到爱趣听时（「自动打开」，见 [flow]）。
+ * 自己打开我们的界面：车机上电后（设置里的「开机自启」），用户切到爱趣听时（「仪表音源名」，见 [flow]）。
  *
  * 上电：只靠收系统的通知，不往系统里放任何东西。
  *
@@ -109,7 +109,7 @@ class Boot : BroadcastReceiver() {
         }
 
         /**
-         * 切到爱趣听后可能盖住我们的。爱趣听自己：投屏时 [FlowPage] 已经不让它出来，没投屏时还会。
+         * 切到爱趣听后可能盖住我们的。爱趣听自己：[FlowPage] 已经不让它出来，那张表没写成时还会。
          * 原厂桌面（819B 和 813B 的页名开头一样）：音源掉到「关」时，前面要是原厂的收音机、蓝牙音乐页，它就把桌面叫出来。
          */
         private val COVERS = arrayOf("com.tencent.wecarflow/" to "爱趣听", "ceam.home/.screens.screen.MM_07_02_01" to "原厂桌面")
@@ -118,9 +118,9 @@ class Boot : BroadcastReceiver() {
         /** 正在处理一次「切到爱趣听」。仪表和音源的两个通知可能挨着来，只算一次。 */
         private val picked = AtomicBoolean()
 
-        /** 用户切到了爱趣听：开关开着、我们不在前台，就打开。哪个线程都能调。 */
+        /** 用户切到了爱趣听：「仪表音源名」开着、我们不在前台，就打开，不管在不在投屏。哪个线程都能调。 */
         fun flow(context: Context) {
-            if (!Prefs.on(Prefs.AUTO_OPEN) || Video.front || !picked.compareAndSet(false, true)) return
+            if (!Prefs.on(Prefs.METER_NAME) || Video.front || !picked.compareAndSet(false, true)) return
             val app = context.applicationContext
             Thread({
                 try {
