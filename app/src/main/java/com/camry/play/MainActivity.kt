@@ -109,6 +109,9 @@ class MainActivity : Activity() {
         Cast.onShow = Runnable { showProjection() }
         Cast.onLeave = Runnable { hideProjection() }
         Session.listen(onSession)
+        // 界面起来以前就连上了（上电时有线一两秒就出画面，界面还在搭）：直接进投屏
+        wasOn = Session.state == Session.CONNECTED
+        if (wasOn) showProjection()
         for (s in Stock.values()) s.read(this)   // 赶在开始听设置之前：这里只是照实记下，不是用户拨的
         Prefs.listen(onPref)
         Boot.sync(this)     // 清过数据的话设置回到默认，接收器还停着
@@ -315,7 +318,13 @@ class MainActivity : Activity() {
         statusDot?.background = box(if (on) c.ok else if (Session.state == Session.CONNECTING) c.ac else c.off, dp(6).toFloat())
         // 断开了就离开投屏画面，回到应用。
         if (!on && projection.active) hideProjection()
+        // 刚连上、界面就在前面：进投屏。平时是第一帧画出来时切的（Cast.onShow），但画面比解码器先到的话
+        // 那边当成「界面在后台」不切，上电时 10 次里有 3 次停在连接页（2026-12-28 台架）
+        if (on && !wasOn && Video.front && !projection.active) showProjection()
+        wasOn = on
     }
+
+    private var wasOn = false
 
     // ---------------------------------------------------------------- 投屏画面和面板
 

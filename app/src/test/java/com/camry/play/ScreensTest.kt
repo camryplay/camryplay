@@ -320,6 +320,25 @@ class ScreensTest {
         assertEquals(2, Prefs[Prefs.UI_SIZE])
     }
 
+    /** 界面在前面时连上了就进投屏，不靠第一帧来叫；界面起来以前就连上的，一起来也进投屏；断开了回到应用。 */
+    @Test
+    fun aConnectedSessionShowsTheProjection() {
+        fun active(a: MainActivity) = MainActivity::class.java.getDeclaredField("projection").apply { isAccessible = true }.get(a)
+            .let { it.javaClass.getMethod("getActive").invoke(it) as Boolean }
+        Session.end()
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        assertFalse(active(a))
+        Session.begin("vivo", 0)
+        assertFalse("还在连", active(a))
+        Session.reach(Session.STAGES - 1, 1000)
+        assertTrue("连上了", active(a))
+        val b = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        assertTrue("起来以前就连上了", active(b))
+        Session.end()
+        assertFalse(active(a))
+        assertFalse(active(b))
+    }
+
     /** 不滑就该放得下的页（「导航」「媒体」「基础」要滑，见 [tallPageScrollsToTheEnd]）：显示着顶栏（车机上 71 像素）时最后一行也要整行看得见。 */
     @Test
     fun longPagesFitUnderTheTopBar() {

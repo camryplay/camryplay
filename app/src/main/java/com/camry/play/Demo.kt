@@ -71,7 +71,10 @@ object Demo {
             Car.speed = 62
         }
         if (i.hasExtra("tab")) a.debugTab = i.getIntExtra("tab", 0)
-        if (i.hasExtra("page")) a.show(i.getIntExtra("page", 0))
+        if (i.hasExtra("page")) {
+            a.hideProjection()      // 摆成「已连接」时界面会自己进投屏，要看的是这一页
+            a.show(i.getIntExtra("page", 0))
+        }
         when (i.getStringExtra("sheet")) {
             "phones" -> a.openOverlay(::phonesSheet)
             "export" -> a.openOverlay(::exportSheet)
