@@ -62,7 +62,9 @@ int main(void) {
     /* 正常的四步：DISCOVER → OFFER → REQUEST → ACK */
     n = packet(in, A, DISCOVER, 0, 0, 0, "iPhone");
     assert(dhcp_handle(&p, in, n, out, 100, &r) == 300);
-    assert(r.type == OFFER && r.ip == FIRST && r.dest == 0);
+    assert(r.type == OFFER && r.ip == FIRST && r.dest == FIRST); /* 单独发给它 */
+    in[10] = 0x80;                                               /* 它说只收得到广播 */
+    assert(dhcp_handle(&p, in, n, out, 100, &r) == 300 && r.type == OFFER && r.dest == 0);
     assert(out[0] == 2 && rd32(out + 4) == 0x11223344 && rd32(out + 16) == FIRST && !memcmp(out + 28, A, 6));
     assert(find(out, 53)[0] == OFFER && rd32(find(out, 54)) == SERVER);
     assert(rd32(find(out, 51)) == 3600 && rd32(find(out, 1)) == 0xffffff00);
@@ -113,6 +115,19 @@ int main(void) {
     n = packet(in, C, REQUEST, FIRST, SERVER, 0, NULL);
     assert(dhcp_handle(&q, in, n, out, 41, &r) && r.type == NAK);
     assert(dhcp_handle(&q, in, n, out, 40 + 3600, &r) && r.type == ACK && r.ip == FIRST);
+
+    /* 热点重起，租约都忘了：先来的那台拿不到另一台正用着的地址，直接来要也不给 */
+    static const uint8_t X[6] = {0xc6, 7, 0x72, 1, 0xf2, 0x2f}, V[6] = {6, 0x1f, 0xb8, 0xf6, 0x23, 0xd7};
+    struct pool s = {.server = SERVER, .first = FIRST, .count = 200, .secs = 3600}, t = s;
+    n = packet(in, X, DISCOVER, 0, 0, 0, NULL);
+    assert(dhcp_handle(&s, in, n, out, 10, &r) && r.type == OFFER);
+    uint32_t x = r.ip;
+    n = packet(in, V, REQUEST, x, 0, 0, NULL);
+    assert(dhcp_handle(&t, in, n, out, 10, &r) && r.type == NAK);
+    n = packet(in, V, DISCOVER, 0, 0, 0, NULL);
+    assert(dhcp_handle(&t, in, n, out, 10, &r) && r.ip != x);
+    n = packet(in, X, REQUEST, x, 0, 0, NULL);
+    assert(dhcp_handle(&t, in, n, out, 11, &r) && r.type == ACK && r.ip == x);
 
     /* 坏包一律不回，也不越界 */
     n = packet(in, A, DISCOVER, 0, 0, 0, NULL);

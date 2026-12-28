@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_LEASES 16
+#define MAX_LEASES 200
 #define OFFER_HOLD 10 /* 发了 OFFER 还没等到 REQUEST 时，地址先留这么多秒 */
 
 enum { DISCOVER = 1, OFFER = 2, REQUEST = 3, DECLINE = 4, ACK = 5, NAK = 6, RELEASE = 7 };
@@ -55,8 +55,28 @@ static int owner(const struct pool *p, const uint8_t *mac) {
     return -1;
 }
 
+/*
+ * 这台手机从哪个地址开始找空位。按硬件地址算，每次都一样：热点重起后我们不记得发过什么，而手机可能不重新要地址、
+ * 接着用原来的。按先来后到发的话，会把它正用着的地址发给另一台，两台撞在一起，投屏连不上（iPhone 和 vivo 实测）。
+ */
+static int home(const struct pool *p, const uint8_t *mac) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 6; i++) h = (h ^ mac[i]) * 16777619u;
+    return (int)((h ^ h >> 16) % (uint32_t)p->count);
+}
+
 static int is_free(const struct pool *p, int i, int64_t now) {
     return !p->l[i].used || p->l[i].expires <= now;
+}
+
+/* 发给这台手机的位置：已经有了就是原来的，否则从它自己的位置往后找空的。满了是 -1。 */
+static int slot(const struct pool *p, const uint8_t *mac, int64_t now) {
+    int at = owner(p, mac);
+    if (at >= 0) return at;
+    at = home(p, mac);
+    for (int i = 0; i < p->count; i++, at = (at + 1) % p->count)
+        if (is_free(p, at, now)) return at;
+    return -1;
 }
 
 static void take(struct pool *p, int i, const uint8_t *mac, int64_t expires) {
@@ -113,9 +133,7 @@ static int dhcp_handle(struct pool *p, const uint8_t *in, int n, uint8_t *out, i
     int idx = -1, reply = 0;
 
     if (type == DISCOVER) {
-        idx = owner(p, mac);
-        for (int i = 0; idx < 0 && i < p->count; i++)
-            if (is_free(p, i, now)) idx = i;
+        idx = slot(p, mac, now);
         if (idx < 0) return 0; /* 地址发完了 */
         if (is_free(p, idx, now)) take(p, idx, mac, now + OFFER_HOLD);
         reply = OFFER;
@@ -130,6 +148,8 @@ static int dhcp_handle(struct pool *p, const uint8_t *in, int n, uint8_t *out, i
         if (want >= p->first && want - p->first < (uint32_t)p->count) {
             idx = (int)(want - p->first);
             if (owner(p, mac) != idx && !is_free(p, idx, now)) idx = -1;
+            /* 重新连上来、直接要回以前的地址：不是该它用的就让它重新要，那个地址可能有另一台正用着 */
+            else if (!has_id && !ciaddr && idx != slot(p, mac, now)) idx = -1;
         }
         if (idx >= 0) {
             take(p, idx, mac, now + p->secs);
@@ -163,8 +183,11 @@ static int dhcp_handle(struct pool *p, const uint8_t *in, int n, uint8_t *out, i
         o = opt(o, 59, 4, p->secs / 8 * 7);
         o = opt(o, 1, 4, 0xffffff00);
         res->ip = ip;
-        /* 续租的手机已经在用这个地址，直接回给它；其余一律广播。 */
-        if (reply == ACK && ciaddr == ip) res->dest = ip;
+        /*
+         * 单独发给它，除非它说只收得到广播。手机断开热点马上又连上来时，广播常常到不了它
+         * （vivo 从 iPhone 切回来实测：要了五次、我们回了五次，一次没收到，14 秒后放弃）。
+         */
+        if (ciaddr == ip || !(in[10] & 0x80)) res->dest = ip;
     }
     *o++ = 255;
     res->type = reply;
@@ -177,9 +200,11 @@ static int dhcp_handle(struct pool *p, const uint8_t *in, int n, uint8_t *out, i
 #include <arpa/inet.h>
 #include <errno.h>
 #include <net/if.h>
+#include <net/if_arp.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
@@ -250,7 +275,18 @@ int main(int argc, char **argv) {
         int len = dhcp_handle(&p, in, n, out, ts.tv_sec, &r);
         if (!len) continue;
         struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(68)};
-        to.sin_addr.s_addr = r.dest ? htonl(r.dest) : INADDR_BROADCAST;
+        to.sin_addr.s_addr = INADDR_BROADCAST;
+        if (r.dest) {
+            /* 它还没有地址，答不了「这个地址是谁」：先替它记进内核的地址表，dnsmasq 也是这样发的 */
+            struct arpreq q = {.arp_flags = ATF_COM};
+            struct sockaddr_in *pa = (struct sockaddr_in *)&q.arp_pa;
+            pa->sin_family = AF_INET;
+            pa->sin_addr.s_addr = htonl(r.dest);
+            q.arp_ha.sa_family = ARPHRD_ETHER;
+            memcpy(q.arp_ha.sa_data, r.mac, 6);
+            strncpy(q.arp_dev, argv[1], sizeof q.arp_dev - 1);
+            if (ioctl(s, SIOCSARP, &q) == 0) to.sin_addr = pa->sin_addr;
+        }
         sendto(s, out, len, 0, (struct sockaddr *)&to, sizeof to);
         if (r.type == ACK) {
             int k = snprintf(line, sizeof line, "A %u.%u.%u.%u %02x:%02x:%02x:%02x:%02x:%02x %s\n", r.ip >> 24, r.ip >> 16 & 255,

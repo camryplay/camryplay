@@ -36,7 +36,7 @@ object Hotspot {
     /** 车机在热点上的地址。 */
     const val ADDRESS = "192.168.50.1"
     const val FIRST = "192.168.50.2"
-    const val POOL = 8
+    const val POOL = 200
     const val LEASE_SECONDS = 43200
 
     /** 热点用的虚拟网卡。系统里本来没有，是我们建出来的。 */
