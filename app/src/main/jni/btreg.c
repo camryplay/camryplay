@@ -1,18 +1,18 @@
 /*
- * 让车机的蓝牙服务把「串口回调」补登记上，顺带补上蓝牙库里一处会让它崩溃的漏洞（[guard]）。
+ * 让车机的蓝牙服务把「串口回调」补登记上，顺带补上蓝牙库里两处会让它崩溃的漏洞（[guard]）。
  *
  * 蓝牙服务启动时造了 9 个回调，却只把其中 7 个登记进蓝牙库，串口那个漏了：手机的 iAP2 串口连上以后
  * 蓝牙库知道、服务不知道，数据到不了任何客户端。这里替它补上那一次登记：让服务里一条闲着的线程
  * 调一次蓝牙库自己的登记函数，参数就是服务自己造好的那个回调。
  *
- * - 只动服务内存里的一张表和 5 条指令，不写磁盘上任何东西；蓝牙服务重启或车机重启后回到原样。
+ * - 只动服务内存里的一张表和 6 条指令，不写磁盘上任何东西；蓝牙服务重启或车机重启后回到原样。
  * - 先核对：服务里那段登记代码、回调对象、登记函数都得是我们认识的样子，有一样对不上就什么都不动。
  * - 登记过了就什么都不做（不附着），所以可以放心重复跑。
- * - 登记用到的位置在蓝牙库里按导出的名字现找；写死的是服务自己的三个位置，和漏洞那 5 条指令的位置。
+ * - 登记用到的位置在蓝牙库里按导出的名字现找；写死的是服务自己的三个位置，和两处漏洞的指令位置。
  *
  * 用法：btreg [look]    以 root 运行。look 只看不动。
  * 最后一行：「ok 说明」或「no 原因」。退出码 0 表示登记在了（刚补的或早就在）。
- * 这次动了防崩溃、或者补不上，前面多一行「guard 说明」。
+ * 这次动了防崩溃、或者补不上，前面每处多一行「guard 说明」。
  */
 #include <stdio.h>
 #include <string.h>
@@ -58,20 +58,46 @@ static const uint8_t KNOWN[88] = {
  * 没有别的串口在用的话总表已经没了（g 是 0），写下去整个蓝牙服务就崩。这里换成先看 g 是不是 0。
  * 正好还是 5 条：原来取 g 的地址要两条，它离 r4 只有 -0x24，一条就够，省出来的一条用来比较。
  */
-#define FAULT 0x2795c4
-static const uint32_t FAULTY[5] = {
+static const uint32_t PORT[5] = {
     0xe59f30c4, /* ldr r3, [pc, #0xc4]    那里存的是 -0x24 */
     0xe7943003, /* ldr r3, [r4, r3] */
     0xe5933000, /* ldr r3, [r3] */
     0xe3e02000, /* mvn r2, #0 */
     0xe5c32210, /* strb r2, [r3, #0x210] */
 };
-static const uint32_t GUARDED[5] = {
+static const uint32_t PORT_NEW[5] = {
     0xe5143024, /* ldr r3, [r4, #-0x24] */
     0xe5933000, /* ldr r3, [r3] */
     0xe3530000, /* cmp r3, #0 */
     0xe3e02000, /* mvn r2, #0 */
     0x15c32210, /* strbne r2, [r3, #0x210] */
+};
+
+/*
+ * 手机连上时，蓝牙库把存联系人照片的文件夹写进一块 50 字节的地方。车机上没有 /mnt/asec/system/ 的话它改用
+ * /extdata/backup_flash/backup_flash/photo/，加上手机地址是 55 字节，多出来的盖住了后面的定时器；
+ * 电话一断开就拿它去停，整个蓝牙服务就崩（2026-12-28 从一台车的崩溃记录查出，那台车每次断开都死）。
+ * 那个定时器别处只清零、从来不设，正常的车上是 0、本来就跳过。这里改成总是跳过。
+ */
+static const uint32_t PHOTO[3] = {
+    0xe5933008, /* ldr r3, [r3, #8] */
+    0xe3530000, /* cmp r3, #0 */
+    0x0a00001d, /* beq 0x10ac30 */
+};
+static const uint32_t PHOTO_NEW[3] = {
+    0xe5933008,
+    0xe3530000,
+    0xea00001d, /* b 0x10ac30 */
+};
+
+/* [at] 是在蓝牙库里的位置，[n] 是几条指令。 */
+static const struct {
+    const char *what;
+    uint32_t at, n;
+    const uint32_t *old, *new;
+} HOLES[] = {
+    {"连串口", 0x2795c4, 5, PORT, PORT_NEW},
+    {"断开手机", 0x10abac, 3, PHOTO, PHOTO_NEW},
 };
 
 static int mem = -1;
@@ -126,19 +152,18 @@ static uint32_t mapped_at(pid_t pid, const char *file) {
 }
 
 /*
- * 补上面那处漏洞。返回要说的话，没有要说的（早就补过了）是 NULL。
- * 不用叫停服务：那 5 条只在一次串口连接刚失败时跑一下，而这时还没有人去连；一次写完，也不跨页。
+ * 补上面第 [i] 处漏洞。返回要说的话，没有要说的（早就补过了）是 NULL。
+ * 不用叫停服务：第一处只在一次串口连接刚失败时跑一下，而这时还没有人去连；第二处真正变的只有一条指令里的一个字节。都不跨页。
  */
-static const char *guard(pid_t pid, int look) {
-    uint32_t at = mapped_at(pid, STACK), now[5];
-    if (!at) return "补不上，找不到那个蓝牙库";
-    at += FAULT;
-    if (!peek(at, now, sizeof now)) return "补不上，读不到那段代码";
-    if (!memcmp(now, GUARDED, sizeof now)) return NULL;
-    if (memcmp(now, FAULTY, sizeof now)) return "补不上，不认识这一版蓝牙库";
+static const char *guard(uint32_t lib, unsigned i, int look) {
+    uint32_t at = lib + HOLES[i].at, size = HOLES[i].n * 4, now[5];
+    if (!lib) return "补不上，找不到那个蓝牙库";
+    if (!peek(at, now, size)) return "补不上，读不到那段代码";
+    if (!memcmp(now, HOLES[i].new, size)) return NULL;
+    if (memcmp(now, HOLES[i].old, size)) return "补不上，不认识这一版蓝牙库";
     if (look) return "还没补";
-    if (pwrite64(mem, GUARDED, sizeof GUARDED, at) != sizeof GUARDED) return "补不上，写不进去";
-    return peek(at, now, sizeof now) && !memcmp(now, GUARDED, sizeof now) ? "补上了" : "写了，但读回来不对";
+    if (pwrite64(mem, HOLES[i].new, size, at) != (ssize_t)size) return "补不上，写不进去";
+    return peek(at, now, size) && !memcmp(now, HOLES[i].new, size) ? "补上了" : "写了，但读回来不对";
 }
 
 /* 在动态库文件里按导出的名字找地址（相对库的装载位置）。找不到给 0。 */
@@ -285,8 +310,11 @@ int main(int argc, char **argv) {
     uint8_t site[sizeof KNOWN];
     if (!peek(daemon + SITE, site, sizeof site) || memcmp(site, KNOWN, sizeof site)) return say(3, "no", "不认识这一版蓝牙服务");
 
-    const char *g = guard(pid, look);
-    if (g) say(0, "guard", g);
+    uint32_t stack = mapped_at(pid, STACK);
+    for (unsigned i = 0; i < sizeof HOLES / sizeof *HOLES; i++) {
+        const char *g = guard(stack, i, look);
+        if (g) printf("guard %s：%s\n", HOLES[i].what, g);
+    }
 
     int fd = open(LIBRARY, O_RDONLY | O_CLOEXEC);
     struct stat st;
