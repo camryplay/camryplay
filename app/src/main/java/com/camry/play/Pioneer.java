@@ -70,6 +70,8 @@ final class Pioneer {
 
     /** 爱趣听的音源编号：投屏的音乐从这里出声。 */
     static final int MEDIA_SOURCE = 300;
+    /** 原厂蓝牙音乐的音源编号。 */
+    static final int BLUETOOTH_SOURCE = 205;
     private static final int FRONT = 1;       // 前排
     private static final int USABLE = 3;      // 音源的状态：能用
 

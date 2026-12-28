@@ -86,6 +86,33 @@ class RouteTest {
         turn(300)
         assertEquals(401, focus()!!.first)
 
+        // 切到蓝牙音乐，再打开我们的界面：切回来，重新要焦点，叫蓝牙断开一次。收音机不动，也不断
+        var returned = 0
+        Route.returned = { returned++ }
+        turn(205)
+        drain()
+        assertEquals("界面没回来就不抢", 1, MediaController.switches)
+        Route.back()
+        settle("从蓝牙音乐切回来") { MediaController.source == 300 }
+        drain()
+        assertEquals(2, MediaController.switches)
+        assertEquals(401, focus()!!.first)
+        turn(201)
+        Route.back()
+        drain()
+        assertEquals(201, MediaController.source)
+        turn(300)
+        assertEquals("从收音机回来不算", 1, returned)
+        turn(205)
+        turn(0)
+        turn(300)
+        assertEquals("用 MODE 键回来、中间关过一下也算", 2, returned)
+        turn(205)
+        turn(201)
+        turn(300)
+        assertEquals(2, returned)
+        MediaController.switches = 1
+
         // 通话：已经在爱趣听，不再切；麦克风归我们，进通话模式。换音源把麦克风重置了会再要回来
         Route.update(true, true, true, true, true)
         settle("麦克风") { MediaController.mic == app.packageName }

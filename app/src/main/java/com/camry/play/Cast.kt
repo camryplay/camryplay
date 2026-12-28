@@ -228,6 +228,11 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         send(key)
     }
 
+    /** 从蓝牙音乐回来、蓝牙断开了：叫手机在投屏里接着放。发的是「播放」，已经在放也不会变成暂停。用户又换走了音源就算了。 */
+    fun playOn() {
+        if (Route.ours && air?.mediaKey(Info.KEY_PLAY) == true) Logs.core("从蓝牙音乐回到投屏，叫手机接着放")
+    }
+
     private fun send(key: Int) {
         val sent = Prefs.on(Prefs.WHEEL) &&
             air?.mediaKey(if (key == 0) Info.KEY_PREVIOUS else if (key == 1) Info.KEY_NEXT else Info.KEY_PLAY_PAUSE) == true

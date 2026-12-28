@@ -184,6 +184,8 @@ class BluetoothTest {
         field("cutAt").setLong(null, Long.MIN_VALUE / 2)
         field("near").setInt(null, 0)
         field("parted").setInt(null, 0)
+        field("resuming").setInt(null, 0)
+        field("playing").setBoolean(null, false)
         field("called").setInt(null, 0)
         field("calling").setInt(null, 0)
         field("paging").setInt(null, 0)
@@ -969,6 +971,77 @@ class BluetoothTest {
         daemon!!.phoneUp(4)
         settle(5000)
         assertEquals(listOf(4), cuts)
+    }
+
+    /** 从蓝牙音乐回到投屏：开关关着也断开一次；之后自己连回来的不管，没连着、没在投屏的不断。 */
+    @Test
+    fun cutsOnceWhenComingBackFromBluetoothMusic() {
+        Bluetooth.back()
+        settle(5000)
+        assertEquals("没在投屏", emptyList<Int>(), cuts)
+        casting(4)
+        assertEquals(listOf(4), cuts)
+        daemon!!.phoneDown(4)
+        Bluetooth.back()
+        settle(5000)
+        assertEquals("没连着", listOf(4), cuts)
+        daemon!!.phoneUp(4)
+        Bluetooth.back()
+        settle(5000)
+        assertEquals(listOf(4, 4), cuts)
+        daemon!!.phoneDown(4)
+        daemon!!.phoneUp(4)
+        settle(5000)
+        assertEquals("只断这一次", listOf(4, 4), cuts)
+        daemon!!.phoneDown(4)
+        Bluetooth.rejoin()
+        settle()
+        assertEquals("投屏结束照常连回来", -1, Undo.of(app).noted(Undo.PARTED))
+    }
+
+    /** 从蓝牙音乐回到投屏：刚才在放的，蓝牙真断开以后叫手机接着放一次；本来暂停着的、断得太晚的、投屏结束了的不叫。 */
+    @Test
+    fun playsOnAfterComingBackFromBluetoothMusic() {
+        var plays = 0
+        val real = Bluetooth.playOn
+        Bluetooth.playOn = { plays++ }
+        try {
+            casting(4)
+            fun back(status: Int, late: Long = 0) {
+                daemon!!.phoneUp(4)
+                daemon!!.tell(0x19a, 238, 148, status, 0, 0)
+                val before = cuts.size
+                Bluetooth.back()
+                settle()
+                daemon!!.tell(0x19a, 238, 148, 2, 0, 0)     // 换了音源，车机叫它暂停
+                settle(1000)
+                assertEquals(before + 1, cuts.size)
+                assertEquals("还没断开", 0, plays)
+                settle(late)
+                daemon!!.phoneDown(4)
+            }
+            back(1)
+            assertEquals("等手机转过来", 0, plays)
+            settle(500)
+            assertEquals(1, plays)
+            daemon!!.phoneUp(4)
+            daemon!!.phoneDown(4)
+            settle(1000)
+            assertEquals("以后再断开不叫", 1, plays)
+            plays = 0
+            back(2)
+            settle(1000)
+            assertEquals("本来就暂停着", 0, plays)
+            back(1, late = 5000)
+            settle(1000)
+            assertEquals("断得太晚", 0, plays)
+            back(1)
+            Bluetooth.rejoin()
+            settle(1000)
+            assertEquals("投屏结束了", 0, plays)
+        } finally {
+            Bluetooth.playOn = real
+        }
     }
 
     /** 开关开着：连回来几次就断几次，结束后不再断，照常连回来。 */

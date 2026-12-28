@@ -128,6 +128,7 @@ class MainActivity : Activity() {
         super.onResume()
         Video.front = true
         FlowPage.moved()
+        Audio.back()
         Car.readDuck { duckChanged() }   // 用户可能刚在原厂的声音设置里改过
     }
 

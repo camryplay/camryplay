@@ -11,7 +11,7 @@ import android.media.AudioManager
  * - [MEDIA]：爱趣听的。车机的音源在爱趣听（300）时才出声，所以放音乐要先切音源、再要焦点。
  * - [GUIDE]：高德播报的。混在当前音源上面，不用切音源，只要一个临时的焦点。提示音、Siri、通话也走它。
  *
- * 用户自己切走音源时不抢回来；切回爱趣听时车机会通知，那时重新要焦点。
+ * 用户自己切走音源时不抢回来；切回爱趣听时车机会通知，那时重新要焦点。只有从蓝牙音乐回到投屏例外，见 [back]。
  * 除了 [init] 和 [update]，都在车机线程上。
  */
 object Route {
@@ -37,9 +37,16 @@ object Route {
     private var micOn = false
     private var switching = false       // 切音源的命令发了，还没换好
     @Volatile private var source = -1
+    private var blue = false            // 刚才在原厂蓝牙音乐，还没换到别的音源
+
+    /** 从蓝牙音乐回到爱趣听、投屏放过音乐时叫一次。测试里换成假的。 */
+    internal var returned: () -> Unit = Bluetooth::back
 
     /** 车机的音源在它自己的蓝牙电话上（206 是来电，208 是通话）：这个电话归原厂管。哪个线程都能读。 */
     val stockCall: Boolean get() = source.let { it == 206 || it == 208 }
+
+    /** 车机现在的音源是投屏用的那个。哪个线程都能读。 */
+    val ours: Boolean get() = source == Pioneer.MEDIA_SOURCE
 
     private val onMusic = AudioManager.OnAudioFocusChangeListener { lost("音乐", it) { musicOn = false } }
     private val onGuide = AudioManager.OnAudioFocusChangeListener { lost("播报", it) { guideOn = false } }
@@ -73,6 +80,25 @@ object Route {
         if (pick) check()
     }
 
+    /**
+     * 界面回到前台，手机那边还在放音乐。音源停在蓝牙音乐的话切回来：手机那一路没断过，不会再有「刚开始放」，不切就一直没声音。
+     * 收音机、U 盘不动：用户可能是边听边看导航。音源没变、焦点却被别的应用拿走了的，重新要。
+     */
+    fun back() {
+        Car.onSource { p ->
+            if (!music) return@onSource
+            if (p != null) safely {
+                if (p.source() == Pioneer.BLUETOOTH_SOURCE) {
+                    Logs.core("从蓝牙音乐回到投屏，把音源切回来")
+                    switching = true
+                    p.selectMedia()
+                }
+            }
+            apply(p)
+        }
+        check()
+    }
+
     /** 车机通知音源换了。 */
     internal fun refresh(p: Pioneer?) {
         switching = false
@@ -94,6 +120,12 @@ object Route {
         if (now != source) {
             source = now
             Logs.v { "车机音源 $now" }
+            // 换音源时会先经过 0（关），不算换到了别处
+            if (now == Pioneer.BLUETOOTH_SOURCE) blue = true
+            else if (now > 0) {
+                if (blue && music && now == Pioneer.MEDIA_SOURCE) returned()
+                blue = false
+            }
         }
         if (now != Pioneer.MEDIA_SOURCE) musicOn = false  // 音源换走，焦点也就没了
         else if (music && !musicOn) musicOn = focus("音乐", onMusic, MEDIA, AudioManager.AUDIOFOCUS_GAIN)

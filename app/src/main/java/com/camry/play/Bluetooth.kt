@@ -352,6 +352,7 @@ internal object Bluetooth : IBinder.DeathRecipient {
     // 通知的编号
     private const val DEVICE_UP = 0xcf
     private const val DEVICE_DOWN = 0xd1
+    private const val MUSIC = 0x19a             // 蓝牙音乐放到哪了：这首歌多长、放到第几秒、1 在放 2 暂停
     private const val DATA = 0x1f4
     private const val PORT_UP = 0x1f6
     private const val PORT_DOWN = 0x1f7
@@ -403,7 +404,13 @@ internal object Bluetooth : IBinder.DeathRecipient {
                 }
                 if (calling > 0 && n[0] == calling && n[1] < 0) missed("没找到手机，看看它的蓝牙开了没有")
             }
+            MUSIC -> playing = n[2] == 1
             DEVICE_DOWN -> {
+                playing = false
+                if (n[0] == resuming) {
+                    resuming = 0
+                    if (casting && SystemClock.uptimeMillis() - cutAt < RESUME_MS) bt?.postDelayed({ if (casting) playOn() }, PLAY_MS)
+                }
                 if (parted == 0) near = here()
                 phones()
                 if ((dialing || wanted) && near == 0) closed("手机的蓝牙断开了")
@@ -570,9 +577,13 @@ internal object Bluetooth : IBinder.DeathRecipient {
             Logs.core("这次投屏断开手机时蓝牙服务死过，不再断")
             return@Runnable
         }
+        cut(dev)
+    }
+
+    private fun cut(dev: Int) {
         // 已经断开过一台的，记录留给它：投屏结束要连回来的是它
         if (parted == 0) {
-            if (!Undo.of(app).note(Undo.PARTED, dev)) return@Runnable
+            if (!Undo.of(app).note(Undo.PARTED, dev)) return
             parted = dev
         }
         cutAt = SystemClock.uptimeMillis()
@@ -592,6 +603,41 @@ internal object Bluetooth : IBinder.DeathRecipient {
             if (parted == 0) cut.run()
         }
     }
+
+    /**
+     * 从原厂蓝牙音乐回到了 iPhone 投屏：投屏的那台蓝牙还连着就断开一次，不然它可能还把声音往蓝牙送。
+     * 不看「断开蓝牙」开关，之后它自己再连上照旧不管。哪条线程都能调。
+     * 蓝牙一断 iPhone 会暂停，所以刚才在放的，断开以后叫它接着放（[playOn]）；本来就暂停着的不动。
+     * 在不在放要现在就记：换了音源约 1 秒后车机会叫蓝牙那头暂停（2026-12-28 朋友的日志）。
+     */
+    fun back() {
+        bt?.post {
+            val was = playing
+            bt?.postDelayed({
+                if (!casting || fragile || calling != 0) return@postDelayed
+                var dev = if (parted > 0) parted else here()
+                if (dev <= 0) dev = device(Prefs.lastPhone)      // 只连着音乐
+                if (dev <= 0 || number(DEVICE_CONNECTED, dev) != 1) return@postDelayed
+                resuming = if (was) dev else 0
+                cut(dev)
+            }, CUT_MS)
+        }
+    }
+
+    /** 蓝牙音乐正在放，见 [MUSIC]。 */
+    private var playing = false
+
+    /** 等这台手机的蓝牙真断开了，叫它接着放。0 是不用。 */
+    private var resuming = 0
+
+    /** 断开的命令发出去以后，这么久还没断开就不管了。 */
+    private const val RESUME_MS = 5000L
+
+    /** 蓝牙断开以后隔一下再叫手机放：等它先暂停、把声音转到投屏上。 */
+    private const val PLAY_MS = 500L
+
+    /** 叫手机接着放。测试里换成假的。 */
+    internal var playOn: () -> Unit = Cast::playOn
 
     /** 「断开蓝牙」拨动了：打开时手机要是正连着，马上断开。哪条线程都能调。 */
     fun recut() {

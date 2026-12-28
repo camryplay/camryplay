@@ -15,6 +15,7 @@ object Info {
 
     // 媒体键上报的是这张表里的序号
     const val KEY_NONE = 0
+    const val KEY_PLAY = 1
     const val KEY_PLAY_PAUSE = 3
     const val KEY_NEXT = 4
     const val KEY_PREVIOUS = 5

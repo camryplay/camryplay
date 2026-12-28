@@ -86,6 +86,12 @@ object Audio {
         route(false)
     }
 
+    /** 界面回到前台。手机正开着音乐那一路才管，见 [Route.back]。 */
+    @Synchronized
+    fun back() {
+        for (o in outs) if (o != null && o.music) return Route.back()
+    }
+
     /** 麦克风归我们了：等着的可以开始录。 */
     @Synchronized
     fun micReady() {
