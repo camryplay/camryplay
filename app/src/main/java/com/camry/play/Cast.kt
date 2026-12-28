@@ -430,9 +430,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     override fun onTrack(s: Iap2Session) {
-        val title = s.title
-        val artist = s.artist
-        val album = s.album
+        val title = plain(s.title)
+        val artist = plain(s.artist)
+        val album = plain(s.album)
         val duration = s.durationMs
         val elapsed = s.elapsedMs
         val playing = s.playback == 1
@@ -469,6 +469,11 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             if (first.isNotEmpty() && Prefs.on(Prefs.METER_TRACK) && Meter.trial < 0) Car.sendTrack(first, second, third, null)
         }
     }
+
+    /** 去掉看不见的排版字符：有的音乐软件在几个歌手中间夹着零宽空格，仪表的字库里没有。 */
+    private fun plain(s: String): String = if (s.none(::hidden)) s else s.filterNot(::hidden)
+
+    private fun hidden(c: Char) = Character.getType(c) == Character.FORMAT.toInt()
 
     /** 仪表来要曲目：把写过的再发一遍。没写过就不碰。只在主线程调。 */
     fun trackAgain() {

@@ -226,6 +226,18 @@ class LyricsTest {
         assertEquals("某专辑", l.album)
     }
 
+    /** 台架实测：歌手里是「歌名 — 歌手」，专辑是真的。 */
+    @Test
+    fun songAndSingerInOneFieldAreTakenApart() {
+        l.join()
+        assertTrue(l.track("即使再小的帆也能远航", "奔跑 — 黄征/羽泉", "爱情诺曼底", 193_000))
+        assertTrue(l.sure)
+        assertEquals("奔跑", l.song); assertEquals("黄征/羽泉", l.artist); assertEquals("爱情诺曼底", l.album)
+        assertFalse(l.track("奔跑", "黄征/羽泉", "爱情诺曼底", 193_000))
+        assertTrue(l.track("随风飞翔有梦作翅膀", "奔跑", "黄征/羽泉", 193_000))
+        assertEquals("爱情诺曼底", l.album)
+    }
+
     @Test
     fun ordinarySongsAreNeverLyrics() {
         for (i in 1..5) for (repeat in 1..2) assertFalse(l.track("歌$i", "歌手", "专辑", 200_000L + i))

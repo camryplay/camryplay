@@ -18,6 +18,8 @@ package com.camry.play
  * 网易云连上后歌词不变，后两项会从「歌手、歌名」或「歌手/歌名、专辑」换成「歌名、歌手」，
  * 正常的歌不会这样，见到就是歌词，后一种还带着真专辑。
  *
+ * 还有一种是歌名放歌词，歌手放「歌名 — 歌手」，专辑不动（iPhone 和 vivo 上都见过），拆开就行。
+ *
  * 半首歌时重连，QQ 音乐会把进度和歌词退回前面重走，声音却接着放（2026-12-25 台架，三次都这样）：
  * 先报对的进度，一秒左右改口。见到就把 [lost] 设上，这首歌不显示歌词，到下一首才对得回来。
  */
@@ -110,6 +112,14 @@ internal class Lyrics {
             (title == firstArtist || title == firstAlbum || firstDuration != 0L && duration != firstDuration)
 
     private fun find(title: String, artist: String, album: String, duration: Long, playing: Boolean): Boolean {
+        val dash = artist.lastIndexOf(DASH)
+        if (dash > 0 && dash + DASH.length < artist.length) {
+            val name = artist.substring(0, dash)
+            val singer = artist.substring(dash + DASH.length)
+            this.duration = duration
+            if (name != songs[last] || singer != artists[last] || album != albums[last]) keep(name, singer, album)
+            return found(name, singer, album)
+        }
         for (n in 0 until KEEP) {
             val i = (last + KEEP - n) % KEEP
             if (songs[i].isNotEmpty() && artists[i].isNotEmpty() && artist == songs[i] && album == artists[i]) {
@@ -178,6 +188,7 @@ internal class Lyrics {
 
     private companion object {
         const val KEEP = 4
+        const val DASH = " — "
         const val WAIT_MS = 15_000L
         const val BACK_MS = 1500L
         const val JOIN_MS = 5000L
