@@ -87,6 +87,64 @@ class HotspotTest {
         assertTrue(Hotspot.STOP.contains("ndc network interface remove local bcm1"))
     }
 
+    /**
+     * 放行和登记在后台做：起热点不等它，配地址要等它做完；没做成就不配；收拾的时候先等它，不然规则会留下。
+     * 真的跑这几段脚本，碰系统的命令换成只记一笔的。
+     */
+    @Test
+    fun firewallIsLaidBesideTheStart() {
+        val run = tmp.newFolder()
+        val bin = tmp.newFolder()
+        val did = File(run, "did")
+        val boot = File(run, "boot").apply { writeText("7682da31-520e-43e3-ba2d-73b63aac1b0e\n") }
+        val uptime = File(run, "uptime").apply { writeText("35.42 60.10\n") }
+        fun tool(name: String, body: String) = File(bin, name).apply { writeText("#!/bin/sh\n$body\n") }.setExecutable(true)
+        for (n in listOf("iptables", "ip6tables", "ifconfig", "ndc")) tool(n, "echo $n \"$@\" >> '$did'")
+        for (n in listOf("chown", "pgrep", "kill")) tool(n, "exit 0")
+        fun sh(script: String): Int {
+            val s = script.replace(Regex("cd /data\\S+"), "cd '$run'").replace("/proc/sys/kernel/random/boot_id", boot.path)
+                .replace("/proc/uptime", uptime.path).replace(Regex("kill \\$\\([^)]*\\)"), ":").replace(Hotspot.RESUME, ":")
+            val b = ProcessBuilder("sh", "-c", s)
+            b.environment()["PATH"] = "$bin:/usr/bin:/bin"
+            return b.start().waitFor()
+        }
+        fun slowly(end: String) = tool("ip6tables", "sleep 0.5; echo ip6tables \"$@\" >> '$did'; $end")
+        fun lines() = did.readLines()
+        File(run, "hostapd.conf").writeText("ssid=x\n")
+
+        slowly("exit 0")
+        assertEquals(0, sh(Hotspot.PREPARE))
+        assertTrue("没等后台那段就回来了", File(run, "laying").exists() && !File(run, "laid").exists())
+        assertTrue("配置已经抄好", File(run, "ap/hostapd.conf").exists())
+        assertEquals(0, sh(Hotspot.ADDRESS_UP))
+        val order = lines()
+        assertTrue("$order", order.indexOf("ndc network interface add local bcm1") in 0 until order.indexOfFirst { it.startsWith("ifconfig") })
+        assertEquals("35.42", File(run, "laid").readText().trim())
+
+        // 收拾：等它加完再撤，记号都清掉
+        did.delete()
+        assertEquals(0, sh(Hotspot.PREPARE))
+        assertEquals(0, sh(Hotspot.STOP))
+        val all = lines()
+        assertTrue("$all", all.indexOfLast { it.contains(" -I ") } < all.indexOfFirst { it.contains(" -D ") })
+        assertTrue(all.indexOf("ndc network interface add local bcm1") < all.indexOf("ndc network interface remove local bcm1"))
+        assertFalse(File(run, "laying").exists() || File(run, "laid").exists())
+
+        // 没做成：不配地址
+        did.delete()
+        slowly("exit 1")
+        assertEquals(0, sh(Hotspot.PREPARE))
+        assertTrue(sh(Hotspot.ADDRESS_UP) != 0)
+        assertFalse(lines().any { it.startsWith("ifconfig") })
+
+        // 断电前留下的「还在做」不等
+        File(run, "laying").writeText("11111111-2222-3333-4444-555555555555\n")
+        slowly("exit 0")
+        val t = System.nanoTime()
+        assertEquals(0, sh(Hotspot.STOP))
+        assertTrue(System.nanoTime() - t < 5_000_000_000)
+    }
+
     @Test
     fun cleansUpWhenAStepFails() {
         for (step in listOf(Hotspot.PREPARE, Hotspot.IFACE_UP, Hotspot.HOSTAPD, Hotspot.ON_AIR, Hotspot.SERVE, "dhcp")) {

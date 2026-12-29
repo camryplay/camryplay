@@ -80,8 +80,12 @@ object Hotspot {
         "while [ \"$(cat session 2>/dev/null)\" = \"\$B\" ] && [ \$i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; " +
         "case \"$(cat session 2>/dev/null)\" in \"\$B\") ;; *-*-*-*-*) rm -f session ;; esac; exit 0"
 
-    /** 当场收拾：起到一半不成；或者一开始等完了 session 还在，说明上次起到一半 app 就没了，或者收拾的脚本被杀了。 */
-    internal const val STOP = "cd $RUN || exit 1; { $DOWN; } > /dev/null 2>&1; rm -f session addressed"
+    /**
+     * 当场收拾：起到一半不成；或者一开始等完了 session 还在，说明上次起到一半 app 就没了，或者收拾的脚本被杀了。
+     * [PREPARE] 放在旁边的那段还没做完就先等它（最多 8 秒），不然刚收完它又加上。
+     */
+    internal const val STOP = "cd $RUN || exit 1; i=0; while [ \"$(cat laying 2>/dev/null)\" = \"$(cat $BOOT)\" ] && [ \$i -lt 40 ]; do sleep 0.2; i=$((i+1)); done; " +
+        "{ $DOWN; } > /dev/null 2>&1; rm -f session addressed laid laying"
 
     /**
      * 建热点用的网卡：用博通的 wl 在 wlan0 那块芯片上建一个 AP 网卡（出来叫 wl0.几），改名 bcm1。
@@ -104,11 +108,17 @@ object Hotspot {
      * 不加在原厂的 CARNET_IN、CARNET_OUT 上，每次上电它会清空那两条链再重填，我们的就没了（2026-12-27 台架证实）。
      * 规则只认名字，网卡还没建也能加。在系统里把它登记成本地网络也一样（不登记的话，回给手机的包会被送去 4G）：
      * 这一条系统要连带改两套防火墙，是配地址那几条里最重的，也放在这里做。
+     *
+     * 放行和登记刚上电时要两到五秒，放到后台做，不挡着建网卡、起 hostapd；配地址以前再等它（[LAID]）。
+     * laying 在（里面是这次开机的编号）是还在做，laid 在是做成了，里面是做完时开机多少秒，写日志用；两个都没有是没做成。
      */
-    internal const val PREPARE = "cd $RUN || exit 1; rm -f addressed; mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
-        "iptables -w -I INPUT 1 -i $IFACE -j ACCEPT && iptables -w -I OUTPUT 1 -o $IFACE -j ACCEPT && " +
+    internal const val PREPARE = "cd $RUN || exit 1; rm -f addressed laid; mkdir -p ap && cp hostapd.conf ap/hostapd.conf && chown -R wifi:wifi ap && chmod 700 ap && " +
+        "cat $BOOT > laying && { ( umask 022; iptables -w -I INPUT 1 -i $IFACE -j ACCEPT && iptables -w -I OUTPUT 1 -o $IFACE -j ACCEPT && " +
         "ip6tables -w -I INPUT 1 -i $IFACE -j ACCEPT && ip6tables -w -I OUTPUT 1 -o $IFACE -j ACCEPT && " +
-        "ndc network interface add local $IFACE"
+        "ndc network interface add local $IFACE && read U X < /proc/uptime && echo \$U > laid; rm -f laying ) > /dev/null 2>&1 & }"
+
+    /** 等后台的放行和登记做完（最多 10 秒），没做成就是失败。 */
+    private const val LAID = "i=0; while [ ! -e laid ] && [ -e laying ] && [ \$i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; [ -e laid ]"
 
     /**
      * 等系统的网卡出现（最多 6 秒），再等 0.2 秒。系统开 Wi-Fi 时，网卡出来以后还要固定睡 1 秒才报告开好，
@@ -123,8 +133,8 @@ object Hotspot {
      */
     internal const val HOSTAPD = "/system/bin/hw/hostapd -B $RUN/ap/hostapd.conf > /dev/null 2>&1"
 
-    /** 地址和路由。要 hostapd 起来以后才能配：它会把网卡停一下，路由跟着没了。 */
-    private const val ROUTES = "ifconfig $IFACE $ADDRESS netmask 255.255.255.0 up && " +
+    /** 地址和路由。要登记过，还要 hostapd 起来以后才能配：它会把网卡停一下，路由跟着没了。 */
+    private const val ROUTES = "$LAID && ifconfig $IFACE $ADDRESS netmask 255.255.255.0 up && " +
         "ndc network route add local $IFACE 192.168.50.0/24 && ndc network route add local $IFACE fe80::/64"
 
     /** 配地址和路由。切 40 MHz 的时候已经一起配好了的（留了 addressed 这个记号）就不再配。 */
@@ -439,13 +449,23 @@ object Hotspot {
         }
     }
 
+    /** 后台的放行和登记是开机多少秒时做完的，对着现在看：刚做完就是热点在等它。 */
+    private fun laid(app: Context) = try {
+        val at = File(app.filesDir, "run/laid").readText().trim().toDouble() * 1000
+        "${SystemClock.elapsedRealtime() - at.toLong()} 毫秒前就做完了"
+    } catch (e: IOException) {
+        "没做完"
+    } catch (e: NumberFormatException) {
+        "没做完"
+    }
+
     private fun bring(app: Context, early: Boolean = false) {
         val t = SystemClock.uptimeMillis()
         val band5 = Prefs[Prefs.BAND] == 0
         problem = ""
         val car = RealCar()
         val why = bring(File(app.filesDir, "run"), conf(), band5, car)
-        Logs.core("热点各步用时：${car.steps}")
+        Logs.core("热点各步用时：${car.steps}防火墙和登记 ${laid(app)}")
         if (why == null) {
             up = true
             quiet = true        // [IFACE_UP] 停的
@@ -506,7 +526,7 @@ object Hotspot {
         }
         if (o.root(PREPARE) != null) {
             o.root(STOP)
-            return "配置或防火墙没弄好"
+            return "配置没弄好"
         }
         ready = conf
         return null
@@ -526,7 +546,7 @@ object Hotspot {
         var problem = if (o.root(IFACE_UP) != null) "建不出热点用的网卡" else if (o.root(HOSTAPD) != null) "hostapd 起不来" else ""
         wide = problem.isEmpty() && band5 && o.root(WIDEN) == null
         // 换成 40 MHz 时地址和路由已经跟它一起配好了（WIDEN 里的 ROUTES），不用再单独跑一遍
-        if (problem.isEmpty() && !wide && o.root(ADDRESS_UP) != null) problem = "网卡配不上地址"
+        if (problem.isEmpty() && !wide && o.root(ADDRESS_UP) != null) problem = "防火墙没放行，或者网卡配不上地址"
         if (problem.isEmpty() && o.root(ON_AIR) != null) problem = "热点没有广播出来"
         if (problem.isEmpty() && o.root(SERVE) != null) problem = "DHCP 起不来"
         if (problem.isEmpty() && !o.joined()) problem = "DHCP 程序没有连上来"
