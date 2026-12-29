@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import com.camry.play.carplay.Aac
 import com.camry.play.carplay.AirPlay
 import com.camry.play.carplay.Crypto
 import com.camry.play.carplay.Iap2Session
@@ -130,6 +131,8 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         Bluetooth.proceed()
         // Opus 用不了不影响别的：只是通话和 Siri 的声音会留在手机上
         Opus.load(app.filesDir)?.let { Logs.warn("Opus 用不了：$it") }
+        // 用不了不影响别的：音乐改走系统的解码器，只是多占处理器
+        Aac.load(app.filesDir)?.let { Logs.warn("自带的 AAC 解码库用不了：$it") }
         icon = renderIcon()
         val a = AirPlay(info(), id, this, Chip.mfi, ::random, this)
         try {

@@ -161,7 +161,7 @@ val meterBin = tasks.register<NativeBin>("meterBin") {
 }
 
 val camryJni = tasks.register<NativeBin>("camryJni") {
-    source.from("src/main/jni/crypto.c", "src/main/jni/i2c.c", "src/main/jni/opus.c")
+    source.from("src/main/jni/aac.c", "src/main/jni/crypto.c", "src/main/jni/i2c.c", "src/main/jni/opus.c")
     clang.set(ndkBin.map { it.resolve("clang").path })
     binName.set("camry")
     shared.set(true)
@@ -176,7 +176,7 @@ androidComponents.onVariants { variant ->
 }
 
 val hostJni = tasks.register<HostJni>("hostJni") {
-    source.from("src/main/jni/crypto.c", "src/main/jni/opus.c")
+    source.from("src/main/jni/aac.c", "src/main/jni/crypto.c", "src/main/jni/opus.c")
     javaHome.set(System.getProperty("java.home"))
     library.set(layout.buildDirectory.file("hostTest/libcamry_host.so"))
 }

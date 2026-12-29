@@ -194,6 +194,19 @@ class AirPlayTest {
         assertEquals("1234fffe", out.hex())
     }
 
+    /** 解码库不在（电脑上、别的固件）：报出原因，解码器建不起来，音乐就走系统的解码器。 */
+    @Test
+    fun aacLibraryMissingIsReportedNotFatal() {
+        val jni = System.getProperty("camry.jni")
+        assumeTrue(jni != null && File(jni).exists())
+        val aac = com.camry.play.carplay.Aac
+        assertTrue(aac.load(null, jni, "/nowhere/lib_aacd.so")!!.startsWith("打不开"))
+        assertFalse(aac.ready)
+        assertEquals(0L, aac.decoderNew(44100, 2))
+        aac.decoderFree(0)
+        assertEquals(-1, aac.decode(0, ByteArray(8), 0, 8, ByteArray(aac.FRAME_BYTES)))
+    }
+
     @Test
     fun opusThroughTheSystemLibrary() {
         val jni = System.getProperty("camry.jni")

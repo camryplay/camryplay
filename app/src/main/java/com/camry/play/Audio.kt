@@ -11,6 +11,7 @@ import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Process
 import android.os.SystemClock
+import com.camry.play.carplay.Aac
 import com.camry.play.carplay.AirPlay
 import com.camry.play.carplay.Arrivals
 import com.camry.play.carplay.Info
@@ -20,7 +21,7 @@ import java.nio.ByteBuffer
 
 /**
  * 手机送来的声音的播放，和麦克风的上行。
- * 每一路音频一个系统的 AudioTrack：PCM 直接写；Opus 用车机系统的 libopus 解；AAC 用系统的解码器解。
+ * 每一路音频一个系统的 AudioTrack：PCM 直接写；Opus 用车机系统的 libopus 解；AAC 用车机自带的解码库解（[Aac]），用不了才走系统的解码器。
  * [open] 在控制连接的线程上调，[data]、[close] 在那一路自己的线程上调，所以一路之内不用加锁；每包不分配内存。
  * 混音是系统的事；走车机的哪条通道、音源和焦点在 [Route] 里。
  *
@@ -188,7 +189,9 @@ object Audio {
         private val feed = Feed({ playout.wrote(it) }, { Thread.sleep(5) })
         private var opus = 0L
         private var pcm: ShortArray? = null
-        private var aac: MediaCodec? = null
+        private var own = 0L                    // 车机自带的 AAC 解码库；0 是没用上
+        private var ownPcm: ByteArray? = null
+        private var aac: MediaCodec? = null     // 系统的 AAC 解码器：自带的库用不了时才建
         private val info = MediaCodec.BufferInfo()
 
         init {
@@ -225,18 +228,8 @@ object Audio {
                         pcm = ShortArray(5760)          // 一个包最长 120 毫秒
                     }
                     Info.AAC -> {
-                        val f = MediaFormat.createAudioFormat("audio/mp4a-latm", rate, channels)
-                        // 系统的 AAC 解码器默认会按码流里的指示压缩动态、抬升小声：都关掉，解出来是什么就放什么
-                        f.setInteger(MediaFormat.KEY_AAC_DRC_HEAVY_COMPRESSION, 0)
-                        f.setInteger(MediaFormat.KEY_AAC_DRC_ATTENUATION_FACTOR, 0)
-                        f.setInteger(MediaFormat.KEY_AAC_DRC_BOOST_FACTOR, 0)
-                        // 解码参数两个字节：AAC-LC、采样率的序号（48000 是 3，44100 是 4）、声道数
-                        val index = if (rate == 48000) 3 else 4
-                        f.setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf((0x10 or (index shr 1)).toByte(), ((index and 1 shl 7) or (channels shl 3)).toByte())))
-                        val c = MediaCodec.createDecoderByType("audio/mp4a-latm")
-                        c.configure(f, null, null, 0)
-                        c.start()
-                        aac = c
+                        if (Aac.ready) own = Aac.decoderNew(rate, channels)
+                        if (own != 0L) ownPcm = ByteArray(Aac.FRAME_BYTES) else aac = systemAac()
                     }
                 }
             } catch (e: Exception) {
@@ -320,7 +313,38 @@ object Audio {
             arrivals.done(SystemClock.uptimeMillis())
         }
 
+        private fun systemAac(): MediaCodec {
+            val channels = frameBytes / 2
+            val f = MediaFormat.createAudioFormat("audio/mp4a-latm", rate, channels)
+            // 系统的 AAC 解码器默认会按码流里的指示压缩动态、抬升小声：都关掉，解出来是什么就放什么
+            f.setInteger(MediaFormat.KEY_AAC_DRC_HEAVY_COMPRESSION, 0)
+            f.setInteger(MediaFormat.KEY_AAC_DRC_ATTENUATION_FACTOR, 0)
+            f.setInteger(MediaFormat.KEY_AAC_DRC_BOOST_FACTOR, 0)
+            // 解码参数两个字节：AAC-LC、采样率的序号（48000 是 3，44100 是 4）、声道数
+            val index = if (rate == 48000) 3 else 4
+            f.setByteBuffer("csd-0", ByteBuffer.wrap(byteArrayOf((0x10 or (index shr 1)).toByte(), ((index and 1 shl 7) or (channels shl 3)).toByte())))
+            val c = MediaCodec.createDecoderByType("audio/mp4a-latm")
+            c.configure(f, null, null, 0)
+            c.start()
+            return c
+        }
+
         private fun decodeAac(buf: ByteArray, off: Int, len: Int) {
+            if (own != 0L) {
+                val p = ownPcm!!
+                val n = Aac.decode(own, buf, off, len, p)
+                if (n > 0) feed.push(n, frameBytes) { track.write(p, it, n - it, AudioTrack.WRITE_NON_BLOCKING) }
+                if (n != -2) return
+                // 解出来的不是说好的采样率、声道数：这个库不用了，这一路改走系统的解码器
+                Logs.warn("自带的 AAC 解码库解出来的格式不对，改用系统的解码器")
+                Aac.decoderFree(own)
+                own = 0
+                aac = try {
+                    systemAac()
+                } catch (e: Exception) {
+                    null
+                }
+            }
             val c = aac ?: return
             try {
                 val i = c.dequeueInputBuffer(10000)
@@ -359,6 +383,8 @@ object Audio {
             }
             if (opus != 0L) Opus.decoderFree(opus)
             opus = 0
+            if (own != 0L) Aac.decoderFree(own)
+            own = 0
             try {
                 track.release()
             } catch (e: RuntimeException) {
