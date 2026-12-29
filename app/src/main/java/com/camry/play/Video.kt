@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.SystemClock
 import android.view.Surface
+import java.nio.ByteBuffer
 
 /**
  * H.264 硬解上屏。画面流的线程把帧塞进解码器，另一个线程把解出来的帧放到 Surface 上；
@@ -215,8 +216,8 @@ object Video {
         fed = null
     }
 
-    /** 一帧（起始码格式）。在画面流的线程上调；buf 用完就可以复用。 */
-    fun frame(buf: ByteArray, off: Int, len: Int, key: Boolean) {
+    /** 一帧（起始码格式），从 buf 的当前位置到末尾。在画面流的线程上调；buf 用完就可以复用。 */
+    fun frame(buf: ByteBuffer, key: Boolean) {
         val c = codec
         if (c == null) {
             if (!first) {
@@ -232,17 +233,18 @@ object Video {
                 return
             }
             val s = sets ?: return
-            if (!put(c, s, 0, s.size, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)) return
+            if (!put(c, ByteBuffer.wrap(s), MediaCodec.BUFFER_FLAG_CODEC_CONFIG)) return
             fed = c
         }
-        if (!put(c, buf, off, len, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)) {
+        if (!put(c, buf, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)) {
             fed = null
             askKey()
         }
     }
 
     /** 塞不进去（解码器 20 毫秒内腾不出输入缓冲，或者已经被释放）返回 false。 */
-    private fun put(c: MediaCodec, buf: ByteArray, off: Int, len: Int, flags: Int): Boolean {
+    private fun put(c: MediaCodec, buf: ByteBuffer, flags: Int): Boolean {
+        val len = buf.remaining()
         try {
             val i = c.dequeueInputBuffer(20000)
             if (i < 0) return false
@@ -252,7 +254,7 @@ object Video {
                 return false
             }
             b.clear()
-            b.put(buf, off, len)
+            b.put(buf)
             c.queueInputBuffer(i, 0, len, System.nanoTime() / 1000, flags)
             return true
         } catch (e: IllegalStateException) {

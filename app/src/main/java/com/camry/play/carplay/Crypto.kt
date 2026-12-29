@@ -69,6 +69,27 @@ object Crypto {
     @JvmStatic
     external fun openDirect(ctx: Long, nonce: ByteArray, ad: ByteArray?, adOff: Int, adLen: Int, buf: ByteBuffer, off: Int, len: Int): Int
 
+    // 画面流的收包，都用 [dupFd] 复制出来的描述符。关连接的一方要先 shutdownInput，[recvFully] 才醒得过来
+
+    /** 复制一个描述符，失败返回 -1。用完要 [closeFd]。 */
+    @JvmStatic
+    external fun dupFd(fd: java.io.FileDescriptor): Int
+
+    @JvmStatic
+    external fun closeFd(fd: Int)
+
+    /** 以后 [seconds] 秒一个字节都没来就算超时。 */
+    @JvmStatic
+    external fun recvLimit(fd: Int, seconds: Int)
+
+    /** 收满 [len] 字节放到直接缓冲区的 [off] 处。返回 1 是收满了，0 是连接关了，-1 是超时，-2 是出错。 */
+    @JvmStatic
+    external fun recvFully(fd: Int, buf: ByteBuffer, off: Int, len: Int): Int
+
+    /** 把直接缓冲区开头 [n] 字节里每个 NAL 前面的 4 字节长度改成起始码。返回 1 是里面有关键帧，0 是没有，-1 是长度对不上。 */
+    @JvmStatic
+    external fun startCodes(buf: ByteBuffer, n: Int): Int
+
     /** 一次性的加密：建上下文、加密、释放。只用在配对这种一次连接算几回的地方。 */
     fun sealOnce(key: ByteArray, nonce: ByteArray, plain: ByteArray): ByteArray? {
         val ctx = aeadNew(key)

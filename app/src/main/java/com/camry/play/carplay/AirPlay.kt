@@ -1,5 +1,7 @@
 package com.camry.play.carplay
 
+import java.io.FileDescriptor
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -8,6 +10,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -49,8 +52,8 @@ class AirPlay(
         /** 画面流的解码参数：SPS、PPS，已经是起始码格式，可以直接喂给解码器。 */
         fun onVideoConfig(sets: ByteArray)
 
-        /** 一帧画面，已经是起始码格式。buf 只在这次调用里有效。[key] 是这一帧里有没有关键帧。 */
-        fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean)
+        /** 一帧画面，从 buf 的当前位置到末尾，已经是起始码格式。buf 是直接缓冲区，只在这次调用里有效。[key] 是这一帧里有没有关键帧。 */
+        fun onVideoFrame(buf: ByteBuffer, key: Boolean)
 
         /**
          * 手机开了一路音频。[id] 是 0 到 7 的编号，[format] 是它挑的格式位（见 [Info.codec]），
@@ -248,7 +251,11 @@ class AirPlay(
             }
             quiet { control.close() }
             synchronized(closers) {
-                for (c in closers) quiet { c.close() }
+                for (c in closers) {
+                    // 画面流的线程在本地代码里等，光关描述符叫不醒它
+                    if (c is Socket) quiet { c.shutdownInput() }
+                    quiet { c.close() }
+                }
                 closers.clear()
             }
             synchronized(audio) { for (a in audio) a?.close() }
@@ -474,20 +481,15 @@ class AirPlay(
             command("setNightMode", mapOf("nightMode" to night))
             try {
                 val input = c.getInputStream()
-                val text = StringBuilder()
+                val box = Replies()
                 while (true) {
                     val n = f.read(input)
                     if (n < 0) break
-                    // 手机对我们命令的应答不用看；它要是在这条通道上发请求，回一个 200
-                    text.append(String(f.buf, 0, n, Charsets.ISO_8859_1))
+                    box.add(f.buf, n)
                     while (true) {
-                        val end = text.indexOf("\r\n\r\n")
-                        if (end < 0) break
-                        val head = text.substring(0, end)
-                        val length = header(head, "content-length")?.toIntOrNull() ?: 0
-                        if (text.length < end + 4 + length) break
-                        text.delete(0, end + 4 + length)
-                        if (!head.startsWith("RTSP/")) {
+                        val head = box.next() ?: break
+                        // 手机对我们命令的应答不用看；它要是在这条通道上发请求，回一个 200
+                        if (head.isNotEmpty()) {
                             val reply = "RTSP/1.0 200 OK\r\nCSeq: ${header(head, "cseq") ?: "0"}\r\nContent-Length: 0\r\n\r\n".toByteArray(Charsets.US_ASCII)
                             f.write(o, reply, 0, reply.size)
                         }
@@ -798,33 +800,43 @@ class AirPlay(
          */
         private fun serveScreen(listener: ServerSocket, key: ByteArray) {
             val c = acceptPeer(listener)
+            c.receiveBufferSize = 256 * 1024
+            val fd = Crypto.dupFd(descriptor(c))
+            if (fd < 0) throw IOException("画面的连接用不了")
             val ctx = Crypto.aeadNew(key)
             try {
-                c.receiveBufferSize = 256 * 1024
-                val input = c.getInputStream()
+                val front = ByteBuffer.allocateDirect(128)
                 val head = ByteArray(128)
                 val nonce = ByteArray(12)
-                var body = ByteArray(256 * 1024)
+                var body = ByteBuffer.allocateDirect(256 * 1024)
                 var count = 0L
-                while (Frames.readFully(input, head, 0, 128)) {
+                while (full(Crypto.recvFully(fd, front, 0, 128))) {
                     // 开始有数据以后，手机没东西画也大约每秒发一个心跳：5 秒什么都没有就是手机不在了
-                    if (count == 0L) c.soTimeout = 5000
+                    if (count == 0L) Crypto.recvLimit(fd, 5)
+                    front.position(0)
+                    front.get(head)
                     val size = (head[0].toInt() and 0xff) or (head[1].toInt() and 0xff shl 8) or (head[2].toInt() and 0xff shl 16) or (head[3].toInt() and 0xff shl 24)
                     if (size < 0 || size > MAX_FRAME) throw IOException("画面帧太大")
-                    if (size > body.size) body = ByteArray(maxOf(size, body.size * 2))
-                    if (!Frames.readFully(input, body, 0, size)) break
+                    if (size > body.capacity()) body = ByteBuffer.allocateDirect(maxOf(size, body.capacity() * 2))
+                    if (!full(Crypto.recvFully(fd, body, 0, size))) break
                     when (head[4].toInt()) {
                         0 -> {
                             Frames.counter(nonce, count++)
-                            val n = Crypto.open(ctx, nonce, head, 0, 128, body, 0, size)
+                            val n = Crypto.openDirect(ctx, nonce, head, 0, 128, body, 0, size)
                             if (n < 0) throw IOException("画面解密校验不过")
-                            val kind = startCodes(body, n)
+                            val kind = Crypto.startCodes(body, n)
                             if (kind < 0) throw IOException("画面数据不成形")
-                            host.onVideoFrame(body, 0, n, kind > 0)
+                            body.limit(n)
+                            body.position(0)
+                            host.onVideoFrame(body, kind > 0)
+                            body.clear()
                         }
                         1 -> {
-                            val at = indexOf(body, AVCC, size)
-                            val sets = (if (at >= 0) parameterSets(body, at + 4, size) else parameterSets(body, 0, size)) ?: throw IOException("解码参数不成形")
+                            val b = ByteArray(size)
+                            body.position(0)
+                            body.get(b)
+                            val at = indexOf(b, AVCC, size)
+                            val sets = (if (at >= 0) parameterSets(b, at + 4, size) else parameterSets(b, 0, size)) ?: throw IOException("解码参数不成形")
                             host.onVideoConfig(sets)
                         }
                     }
@@ -834,28 +846,19 @@ class AirPlay(
                 end("手机 5 秒没有任何数据")
             } finally {
                 Crypto.aeadFree(ctx)
+                Crypto.closeFd(fd)
             }
+        }
+
+        /** [Crypto.recvFully] 的结果：收满了是 true，连接关了是 false，别的抛异常。 */
+        private fun full(r: Int): Boolean = when (r) {
+            1 -> true
+            0 -> false
+            -1 -> throw java.net.SocketTimeoutException()
+            else -> throw IOException("画面的连接出错")
         }
 
         private val AVCC = "avcC".toByteArray(Charsets.US_ASCII)
-
-        /** 把每个 NAL 前面的 4 字节长度改成 00 00 00 01。返回 1 是里面有关键帧，0 是没有，-1 是长度对不上。 */
-        private fun startCodes(b: ByteArray, n: Int): Int {
-            var p = 0
-            var key = 0
-            while (p < n) {
-                if (n - p < 4) return -1
-                val len = (b[p].toInt() and 0xff shl 24) or (b[p + 1].toInt() and 0xff shl 16) or (b[p + 2].toInt() and 0xff shl 8) or (b[p + 3].toInt() and 0xff)
-                if (len < 0 || len > n - p - 4) return -1
-                b[p] = 0
-                b[p + 1] = 0
-                b[p + 2] = 0
-                b[p + 3] = 1
-                if (len > 0 && b[p + 4].toInt() and 0x1f == 5) key = 1
-                p += 4 + len
-            }
-            return key
-        }
 
         /** iAP2 隧道（手机 → 车机这个方向）：加密帧里是一个个带 32 字节头的包，命令是 comm 的才是 iAP2 数据。 */
         private fun serveTunnel(listener: ServerSocket, salt: String) {
@@ -927,6 +930,9 @@ class AirPlay(
     }
 }
 
+/** 连接的描述符：安卓上套接字的输入流就是文件流。电脑上测试时换掉。 */
+internal var descriptor: (Socket) -> FileDescriptor = { (it.getInputStream() as FileInputStream).fd }
+
 /**
  * 把 avcC 记录（b[off, end)）里的 SPS、PPS 取出来，每个前面加上起始码。记录不成形返回 null。
  * 记录的样子：5 字节头，1 字节 SPS 个数（低 5 位），每个 SPS 是 2 字节长度加内容，然后 1 字节 PPS 个数，同样的格式。
@@ -950,6 +956,60 @@ internal fun parameterSets(b: ByteArray, off: Int, end: Int): ByteArray? {
         }
     }
     return out.toByteArray()
+}
+
+/**
+ * 事件通道上收到的一条条消息。手指在屏上时每秒几十条应答，所以应答就地跳过，不变成字符串，不分配内存。
+ */
+internal class Replies {
+    private var b = ByteArray(4096)
+    private var n = 0
+
+    fun add(from: ByteArray, len: Int) {
+        if (n + len > b.size) b = b.copyOf(maxOf(b.size * 2, n + len))
+        System.arraycopy(from, 0, b, n, len)
+        n += len
+    }
+
+    /** 取走一条：是请求就返回它的头，是应答返回空串，还没收齐返回 null。 */
+    fun next(): String? {
+        var end = 0
+        while (end + 4 <= n && !(b[end] == CR && b[end + 1] == LF && b[end + 2] == CR && b[end + 3] == LF)) end++
+        if (end + 4 > n) return null
+        val size = end + 4 + length(end)
+        if (n < size) return null
+        val head = if (at(0, end, "rtsp/")) "" else String(b, 0, end, Charsets.ISO_8859_1)
+        System.arraycopy(b, size, b, 0, n - size)
+        n -= size
+        return head
+    }
+
+    /** 头（到 [end] 为止）里说的正文长度，没说是 0。 */
+    private fun length(end: Int): Int {
+        for (i in 0 until end) if (b[i] == LF && at(i + 1, end, "content-length:")) {
+            var p = i + 16
+            var v = 0
+            while (p < end && b[p] == ' '.code.toByte()) p++
+            while (p < end && b[p] in 48..57 && v < 100_000_000) v = v * 10 + b[p++] - 48
+            return v
+        }
+        return 0
+    }
+
+    /** [p] 处是不是 [s]，字母不分大小写，[s] 写小写。 */
+    private fun at(p: Int, end: Int, s: String): Boolean {
+        if (p + s.length > end) return false
+        for (i in s.indices) {
+            val c = b[p + i].toInt()
+            if ((if (c in 65..90) c + 32 else c) != s[i].code) return false
+        }
+        return true
+    }
+
+    private companion object {
+        const val CR: Byte = 13
+        const val LF: Byte = 10
+    }
 }
 
 /**

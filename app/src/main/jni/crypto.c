@@ -4,10 +4,15 @@
  * 加解密都在原地做（输出覆盖输入），每帧视频走这条路时不分配内存。
  */
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
 #define TAG 16
 #define NONCE 12
@@ -131,6 +136,74 @@ JNIEXPORT jint JNICALL Java_com_camry_play_carplay_Crypto_openDirect(JNIEnv *env
     jlong size = (*env)->GetDirectBufferCapacity(env, buf);
     if (!p || off < 0 || len < 0 || off > size || len > size - off) return -1;
     return run(env, 0, h, n, ad, ad_off, ad_len, p + off, len, (jint)(size - off));
+}
+
+/*
+ * 画面流的收包。Java 的流一次最多读到手头有的那些，一帧要进出很多次，每次都先查超时、再收、再抄进数组；
+ * 这里一次调用收满，直接收进直接缓冲区。
+ * 用的是复制出来的描述符：Java 那边关了连接，号码也不会被别的文件接着用。关连接的一方要先 shutdownInput，这里才醒得过来。
+ */
+JNIEXPORT jint JNICALL Java_com_camry_play_carplay_Crypto_dupFd(JNIEnv *env, jclass c, jobject jfd) {
+    (void)c;
+    jclass k = (*env)->GetObjectClass(env, jfd);
+#ifdef __ANDROID__
+    jfieldID f = (*env)->GetFieldID(env, k, "descriptor", "I");
+#else
+    jfieldID f = (*env)->GetFieldID(env, k, "fd", "I");
+#endif
+    return f ? fcntl((*env)->GetIntField(env, jfd, f), F_DUPFD_CLOEXEC, 0) : -1;
+}
+
+JNIEXPORT void JNICALL Java_com_camry_play_carplay_Crypto_closeFd(JNIEnv *env, jclass c, jint fd) {
+    (void)env, (void)c;
+    close(fd);
+}
+
+/* 这么多秒一个字节都没来就算超时。 */
+JNIEXPORT void JNICALL Java_com_camry_play_carplay_Crypto_recvLimit(JNIEnv *env, jclass c, jint fd, jint seconds) {
+    (void)env, (void)c;
+    struct timeval t = {.tv_sec = seconds};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
+}
+
+/* 收满 len 字节放到直接缓冲区的 off 处。返回 1 是收满了，0 是对方（或我们自己）关了，-1 是超时，-2 是出错。 */
+JNIEXPORT jint JNICALL Java_com_camry_play_carplay_Crypto_recvFully(JNIEnv *env, jclass c, jint fd, jobject buf, jint off, jint len) {
+    (void)c;
+    uint8_t *p = (*env)->GetDirectBufferAddress(env, buf);
+    jlong size = (*env)->GetDirectBufferCapacity(env, buf);
+    if (!p || off < 0 || len < 0 || off > size || len > size - off) return -2;
+    p += off;
+    while (len > 0) {
+        ssize_t n = recv(fd, p, (size_t)len, MSG_WAITALL);
+        if (n == 0) return 0;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return errno == EAGAIN || errno == EWOULDBLOCK ? -1 : -2;
+        }
+        p += n;
+        len -= (jint)n;
+    }
+    return 1;
+}
+
+/* 有多少收多少，最多一个 16 KB，抄进数组。返回收到的字节数，-1 是连接关了，-2 是出错。 */
+/* 把 buf[0, n) 里每个 NAL 前面的 4 字节长度改成 00 00 00 01。返回 1 是里面有关键帧，0 是没有，-1 是长度对不上。 */
+JNIEXPORT jint JNICALL Java_com_camry_play_carplay_Crypto_startCodes(JNIEnv *env, jclass c, jobject buf, jint n) {
+    (void)c;
+    uint8_t *b = (*env)->GetDirectBufferAddress(env, buf);
+    if (!b || n < 0 || n > (*env)->GetDirectBufferCapacity(env, buf)) return -1;
+    uint32_t p = 0, end = (uint32_t)n;
+    int key = 0;
+    while (p < end) {
+        if (end - p < 4) return -1;
+        uint32_t len = (uint32_t)b[p] << 24 | (uint32_t)b[p + 1] << 16 | (uint32_t)b[p + 2] << 8 | b[p + 3];
+        if (len > end - p - 4) return -1;
+        b[p] = b[p + 1] = b[p + 2] = 0;
+        b[p + 3] = 1;
+        if (len > 0 && (b[p + 4] & 0x1f) == 5) key = 1;
+        p += 4 + len;
+    }
+    return key;
 }
 
 static int bytes(JNIEnv *env, jbyteArray a, uint8_t *out, jint n) {

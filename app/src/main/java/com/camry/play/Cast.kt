@@ -19,6 +19,7 @@ import com.camry.play.carplay.Opus
 import com.camry.play.carplay.PairStore
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -348,7 +349,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         Video.config(sets)
     }
 
-    override fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean) = Video.frame(buf, off, len, key)
+    override fun onVideoFrame(buf: ByteBuffer, key: Boolean) = Video.frame(buf, key)
 
     override fun onAudioOpen(id: Int, type: Int, audioType: String, format: Int, input: Boolean, frames: Int): Boolean {
         val a = air ?: return false

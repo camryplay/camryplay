@@ -45,10 +45,7 @@ class AirPlayTest {
 
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
-    private fun native() {
-        val jni = System.getProperty("camry.jni")
-        assumeTrue(jni != null && File(jni).exists() && Crypto.load(null, jni, "/usr/lib/libboringssl.dylib") == null)
-    }
+    private fun native() = assumeTrue(HostNative.load())
 
     private val ref: Map<String, String> by lazy {
         javaClass.getResourceAsStream("/pairing.txt")!!.bufferedReader().readLines().associate { it.substringBefore(' ') to it.substringAfter(' ') }
@@ -121,6 +118,32 @@ class AirPlayTest {
         assertNotNull(Tlv8.decode(q.setup(byteArrayOf(1, 9, 0)))[7])
         q.setup(tlv(state(1)))
         assertNotNull(Tlv8.decode(q.setup(tlv(state(3), 3 to ByteArray(384), 4 to ByteArray(64))))[7])   // A 是 0
+    }
+
+    @Test
+    fun repliesAreSkippedAndRequestsComeOut() {
+        val box = com.camry.play.carplay.Replies()
+        fun add(s: String) = s.toByteArray(Charsets.ISO_8859_1).let { box.add(it, it.size) }
+        assertNull(box.next())
+        val ok = "RTSP/1.0 200 OK\r\nContent-Length: 5\r\nCSeq: 7\r\n\r\nhello"
+        val ask = "POST /x RTSP/1.0\r\ncontent-length:3\r\nCSeq: 9\r\n\r\nabc"
+        // 一次来好几条：应答是空串，请求给出头，正文不混进下一条
+        add(ok + ask + "RTSP/1.0 200 OK\r\n\r\n" + ask)
+        assertEquals("", box.next())
+        assertEquals("POST /x RTSP/1.0\r\ncontent-length:3\r\nCSeq: 9", box.next())
+        assertEquals("", box.next())
+        assertTrue(box.next()!!.startsWith("POST /x"))
+        assertNull(box.next())
+        // 一个字节一个字节地来
+        for ((i, c) in ok.withIndex()) {
+            add(c.toString())
+            assertEquals(if (i == ok.length - 1) "" else null, box.next())
+        }
+        // 比预留的大
+        add("RTSP/1.0 200 OK\r\nContent-Length: 9000\r\n\r\n" + "x".repeat(9000) + ask)
+        assertEquals("", box.next())
+        assertTrue(box.next()!!.startsWith("POST /x"))
+        assertNull(box.next())
     }
 
     @Test
@@ -256,8 +279,8 @@ class AirPlayTest {
         override fun onTunnel(buf: ByteArray, off: Int, len: Int) { events.add("tunnel " + buf.copyOfRange(off, off + len).joinToString("") { "%02x".format(it) }) }
         override fun onTunnelOpen() { events.add("tunnel open") }
         override fun onVideoConfig(sets: ByteArray) { events.add("config " + sets.joinToString("") { "%02x".format(it) }) }
-        override fun onVideoFrame(buf: ByteArray, off: Int, len: Int, key: Boolean) {
-            events.add("frame " + buf.copyOfRange(off, off + len).joinToString("") { "%02x".format(it) } + if (key) " key" else "")
+        override fun onVideoFrame(buf: java.nio.ByteBuffer, key: Boolean) {
+            events.add("frame " + ByteArray(buf.remaining()).also { buf.get(it) }.joinToString("") { "%02x".format(it) } + if (key) " key" else "")
         }
         override fun onAudioOpen(id: Int, type: Int, audioType: String, format: Int, input: Boolean, frames: Int): Boolean {
             events.add("audio open $id $type $audioType ${Integer.toHexString(format)} $input $frames")
@@ -518,7 +541,7 @@ class AirPlayTest {
                 val encrypted = counter >= 0
                 val size = body.size + if (encrypted) 16 else 0
                 val head = ByteArray(128)
-                head[0] = size.toByte(); head[1] = (size shr 8).toByte(); head[4] = opcode.toByte()
+                head[0] = size.toByte(); head[1] = (size shr 8).toByte(); head[2] = (size shr 16).toByte(); head[4] = opcode.toByte()
                 for (i in 0 until 8) head[8 + i] = (0x11 * (i + 1)).toByte()
                 head[100] = 0x42
                 if (!encrypted) return head + body
@@ -537,6 +560,14 @@ class AirPlayTest {
             screen.getOutputStream().write(message(2, ByteArray(0)))
             screen.getOutputStream().write(message(0, hex("00 00 00 01 09"), 1))
             assertEquals("frame 0000000109", car.next())
+            // 比缓冲区大的一帧，分成小块断断续续地到：照样收满，内容不变
+            val big = ByteArray(700_000) { (it * 31 + (it shr 8)).toByte() }
+            val whole = message(0, java.nio.ByteBuffer.allocate(4).putInt(big.size).array() + big, 2)
+            for (at in whole.indices step 60_000) {
+                screen.getOutputStream().write(whole, at, minOf(60_000, whole.size - at))
+                if (at % 180_000 == 0) Thread.sleep(5)
+            }
+            assertEquals("frame 00000001" + big.hex(), car.next().removeSuffix(" key"))
 
             // iAP2 隧道：加密帧里一个个带 32 字节头的包，只有 comm 的内容是 iAP2 字节；包可以跨帧
             val tunnel = Socket(local, ((streams[1] as Map<*, *>)["dataPort"] as Long).toInt())

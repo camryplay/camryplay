@@ -210,6 +210,9 @@ class Projection(ctx: Context, private val onQuick: () -> Unit) : FrameLayout(ct
     /** 三指手势开始以后，到所有手指都离开之前，触摸不再发给手机。 */
     private var blocked = false
 
+    /** 上一次往外转的移动是什么时候的。 */
+    private var movedAt = 0L
+
     /** 投屏画面是不是露在最上面。不是的时候不收触摸。 */
     var active = false
 
@@ -229,6 +232,9 @@ class Projection(ctx: Context, private val onQuick: () -> Unit) : FrameLayout(ct
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (!active) return false
         val action = e.actionMasked
+        // 系统默认把移动攒到下一次刷新才给，每次都要约一回刷新信号；我们不画东西，来了就转走。隔得太近的不要，免得发得太多
+        if (action == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
+        if (action != MotionEvent.ACTION_MOVE) movedAt = 0 else if (e.eventTime - movedAt < 10) return true else movedAt = e.eventTime
         val n = e.pointerCount
         var y = 0f
         for (i in 0 until n) y += e.getY(i)

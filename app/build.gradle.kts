@@ -185,7 +185,7 @@ tasks.withType<Test>().configureEach {
     dependsOn(hostJni)
     systemProperty("camry.jni", hostJni.get().library.get().asFile.path)
     // 测试里假的先锋类库要像车机上的本地方法那样改传进来的 Integer 对象
-    jvmArgs("--add-opens=java.base/java.lang=ALL-UNNAMED")
+    jvmArgs("--add-opens=java.base/java.lang=ALL-UNNAMED", "--add-opens=java.base/java.net=ALL-UNNAMED")
 }
 
 val dhcpTest = tasks.register<HostCTest>("dhcpTest") {
