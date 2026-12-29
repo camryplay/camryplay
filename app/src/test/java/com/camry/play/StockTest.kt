@@ -16,20 +16,21 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** 禁用腾讯语音、爱趣听：默认不动，只在用户拨了才动，各管各的，没弄成就拨回去。 */
+/** 禁用腾讯语音、爱趣听、车机微信：默认不动，只在用户拨了才动，各管各的，没弄成就拨回去。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [25], application = Application::class)
 class StockTest {
     private val app = RuntimeEnvironment.getApplication()
     private val speech = "com.tencent.wecarspeech"
     private val flow = "com.tencent.wecarflow"
+    private val wechat = "com.tencent.mm"
     private val root = Stock.root
     private val ran = ArrayList<String>()
 
     @Before
     fun install() {
         Prefs.init(app)
-        for (name in arrayOf(speech, flow)) shadowOf(app.packageManager).installPackage(PackageInfo().apply {
+        for (name in arrayOf(speech, flow, wechat)) shadowOf(app.packageManager).installPackage(PackageInfo().apply {
             packageName = name
             applicationInfo = ApplicationInfo().apply { packageName = name; enabled = true }
         })
@@ -68,7 +69,12 @@ class StockTest {
         assertTrue(Stock.FLOW.apply(app))
         Prefs[Prefs.NO_SPEECH] = 1
         assertTrue(Stock.SPEECH.apply(app))
-        assertEquals(listOf("pm disable-user --user 0 $flow", "pm default-state --user 0 $flow", "pm disable-user --user 0 $speech"), ran)
+        Prefs[Prefs.NO_WECHAT] = 1
+        for (s in Stock.values()) assertTrue(s.apply(app))
+        assertEquals(
+            listOf("pm disable-user --user 0 $flow", "pm default-state --user 0 $flow", "pm disable-user --user 0 $speech", "pm disable-user --user 0 $wechat"),
+            ran,
+        )
     }
 
     /** 重新装了我们、或者清过数据：开关照系统里的实际情况来，不然没法恢复。 */

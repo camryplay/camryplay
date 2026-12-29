@@ -6,7 +6,7 @@ import android.os.Handler
 import android.os.Looper
 
 /**
- * 车机自带的两个应用，用户可以选择禁用，给投屏让出处理器和内存。默认不动它们。
+ * 车机自带的三个应用，用户可以选择禁用，给投屏让出处理器和内存。默认不动它们。
  *
  * 改别的应用的只有这里和下面的 [SimPage]、[WifiMode]，都是用户要求的。禁用由系统记着，断电以后还在，不然上电时它们照样启动；
  * 我们被卸载时也还在，所以要先取消禁用再卸载。忘了的话重新装上，开关会照系统里的实际情况显示，再关掉就行。
@@ -14,7 +14,8 @@ import android.os.Looper
  */
 internal enum class Stock(val pref: Pref, private val label: String, private val pkg: String) {
     SPEECH(Prefs.NO_SPEECH, "腾讯语音", "com.tencent.wecarspeech"),
-    FLOW(Prefs.NO_FLOW, "爱趣听", "com.tencent.wecarflow");
+    FLOW(Prefs.NO_FLOW, "爱趣听", "com.tencent.wecarflow"),
+    WECHAT(Prefs.NO_WECHAT, "车机微信", "com.tencent.mm");
 
     /** 让设置跟系统里的实际情况一致。 */
     fun read(context: Context) {

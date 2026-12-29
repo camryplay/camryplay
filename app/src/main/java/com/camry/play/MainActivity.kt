@@ -81,8 +81,9 @@ class MainActivity : Activity() {
             Prefs.STAY_CUT -> Bluetooth.recut()
             Prefs.AUTO_START -> Boot.sync(this)
             Prefs.DUCK -> Car.writeDuck { duckChanged() }
-            Prefs.NO_SPEECH -> Stock.SPEECH.sync(this) { if (page == MEDIA_PAGE) show(page) }
-            Prefs.NO_FLOW -> Stock.FLOW.sync(this) { if (page == MEDIA_PAGE) show(page) }
+            Prefs.NO_SPEECH -> Stock.SPEECH.sync(this) { if (page == BASE_PAGE) show(page) }
+            Prefs.NO_FLOW -> Stock.FLOW.sync(this) { if (page == BASE_PAGE) show(page) }
+            Prefs.NO_WECHAT -> Stock.WECHAT.sync(this) { if (page == BASE_PAGE) show(page) }
             Prefs.NO_SIM_PAGE -> SimPage.sync { if (page == BASE_PAGE) show(page) }
             Prefs.DEBUG -> {
                 Logs.verbose = Prefs.on(Prefs.DEBUG)

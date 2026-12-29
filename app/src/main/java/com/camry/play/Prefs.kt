@@ -30,8 +30,9 @@ object Prefs {
     val VOICE_KEY = Pref("voice_key", 0)       // 0 Siri 1 车机语音
     val BLOCK_MODE = Pref("block_mode", 0)     // 在前台或投屏时拦下方向盘 MODE 键
     val DUCK = Pref("duck", 1)                 // 播报降音。以车机里的实际情况为准，见 [Car.readDuck]
-    val NO_SPEECH = Pref("no_speech", 0)       // 禁用腾讯语音。这两项以系统里的实际情况为准，见 [Stock]
+    val NO_SPEECH = Pref("no_speech", 0)       // 禁用腾讯语音。这三项以系统里的实际情况为准，见 [Stock]
     val NO_FLOW = Pref("no_flow", 0)           // 禁用爱趣听
+    val NO_WECHAT = Pref("no_wechat", 0)       // 禁用车机微信
     val NO_SIM_PAGE = Pref("no_sim_page", 0)   // 上电时不弹「请激活4G流量」，见 [SimPage]
     val TOP_BAR = Pref("top_bar", 0)
     val BOTTOM_BAR = Pref("bottom_bar", 0)
