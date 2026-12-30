@@ -1,9 +1,8 @@
-# 推送 main 时，找最新的版本提交（标题只有版本号，比如「0.2.12」）。没发布过就编译、签名、发布。
+# 只能手动运行：在 Actions 页点「Run workflow」。
+# 找 main 上最新的版本提交（标题只有版本号，比如「0.2.12」）。没发布过就编译、签名、发布。
 name: 发布
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
