@@ -126,7 +126,12 @@ object Video {
     private fun create(s: Surface): MediaCodec {
         val c = MediaCodec.createDecoderByType("video/avc")
         try {
-            c.configure(MediaFormat.createVideoFormat("video/avc", WIDTH, HEIGHT), s, null, 0)
+            val f = MediaFormat.createVideoFormat("video/avc", WIDTH, HEIGHT)
+            // 车机的硬解默认攒几帧、排好顺序才放。投屏的帧本来就是按顺序来的：叫它解一帧放一帧。
+            // 这个参数是车机系统的媒体库自己认的（2026-12-29 台架，iPhone：从塞进去到取出来 26～47 毫秒降到 7～10 毫秒，
+            // 画面停下时最后几帧也不再压着）
+            f.setString("disreorder", "1")
+            c.configure(f, s, null, 0)
             c.start()
         } catch (e: RuntimeException) {
             release(c)                          // 不放掉的话硬解一直被它占着
