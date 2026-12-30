@@ -9,7 +9,7 @@
 
 ![已连接](screenshots/connected.png)
 
-[安装文档](INSTALL.md) · [每个版本的功能](CHANGELOG.md) · [反馈问题](FEEDBACK.md) · [授权协议](LICENSE)
+[安装文档](INSTALL.md) · [每个版本的功能](CHANGELOG.md) · [反馈问题](FEEDBACK.md) · [开发规范](CONTRIBUTING.md) · [授权协议](LICENSE)
 
 ## 风险
 
@@ -167,6 +167,8 @@ apksigner sign --ks 你的密钥.jks --v4-signing-enabled false --out CamryPlay.
 | `app/src/stubs` | 车机类库的空壳，只在编译时用 |
 | `tools/probe.sh` | 只读的车机探测脚本 |
 
+想改代码、提 Pull Request，先读[开发规范](CONTRIBUTING.md)。
+
 ## 授权协议
 
 [PolyForm Noncommercial License 1.0.0](LICENSE)，以英文原文为准。大意：
@@ -187,3 +189,8 @@ apksigner sign --ks 你的密钥.jks --v4-signing-enabled false --out CamryPlay.
 
 - 感谢 [DiPlay for Camry](https://github.com/ppxpp/DiPlay-for-Camry) 和它的上游 [DiPlay](https://github.com/shihabal3amri/DiPlay)
 - 感谢帮忙在实车上测试、录视频、发日志的车友。
+- 感谢以下朋友的帮助，排名不分先后：
+  - [@Radishsss](https://github.com/Radishsss)
+  - 去哪
+  - 周柏豪
+  - Mirai
