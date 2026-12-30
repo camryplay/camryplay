@@ -8,6 +8,7 @@ import com.camry.play.carplay.Iap2Session
 import com.camry.play.carplay.Info
 import com.camry.play.carplay.PairStore
 import com.camry.play.carplay.Pairing
+import com.camry.play.carplay.Srp
 import com.camry.play.carplay.Plist
 import com.camry.play.carplay.Tlv8
 import com.camry.play.carplay.TouchReport
@@ -118,6 +119,41 @@ class AirPlayTest {
         assertNotNull(Tlv8.decode(q.setup(byteArrayOf(1, 9, 0)))[7])
         q.setup(tlv(state(1)))
         assertNotNull(Tlv8.decode(q.setup(tlv(state(3), 3 to ByteArray(384), 4 to ByteArray(64))))[7])   // A 是 0
+    }
+
+    /** 提前算好的那份直接用，不再要随机数；拿走就没了，下一次现算。 */
+    @Test
+    fun pairSetupUsesWhatWasPreparedOnce() {
+        native()
+        var ready: Srp? = Srp(ByteArray(16) { it.toByte() }, ByteArray(32) { (100 + it).toByte() })
+        var asked = 0
+        fun pairing() = Pairing(identity(), Store(), { ready.also { ready = null } }) { asked++; ByteArray(it) { 1 } }
+        val p = pairing()
+        assertEquals(ref["B"], Tlv8.decode(p.setup(tlv(state(1))))[3]!!.hex())
+        assertEquals(0, asked)
+        assertEquals(ref["M2"], Tlv8.decode(p.setup(tlv(state(3), 3 to hex(ref["A"]!!), 4 to hex(ref["M1"]!!))))[4]!!.hex())
+        val q = Tlv8.decode(pairing().setup(tlv(state(1))))
+        assertEquals(2, asked)
+        assertTrue(ref["B"] != q[3]!!.hex())
+    }
+
+    /** 每次连接拿到的公钥都不一样：准备好的一份不会用两次。 */
+    @Test
+    fun everyConnectionGetsAFreshPreparedKey() {
+        native()
+        val car = Car()
+        val rng = java.security.SecureRandom()
+        val air = AirPlay(Info.Config("Toyota", "Camry", "Toyota", "AA:BB:CC:DD:EE:FF", 1280, 720, 200, 30, ByteArray(10), "Toyota"), identity(), Store(), car, { ByteArray(it).also(rng::nextBytes) }, car)
+        val port = air.start(0, local)
+        try {
+            air.prepare()
+            val keys = List(3) {
+                Socket(local, port).use { s -> Tlv8.decode(Wire(s).ask("POST /pair-setup RTSP/1.0\r\nCSeq: 1", tlv(state(1))).second)[3]!!.hex() }
+            }
+            assertEquals(3, keys.toSet().size)
+        } finally {
+            air.stop()
+        }
     }
 
     @Test

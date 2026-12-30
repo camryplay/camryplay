@@ -146,6 +146,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         Logs.core("投屏已就绪，端口 $PORT，设备号 ${id.deviceId}，车型 ${Car.model}")
         // 证书先读出来留着（要半秒多），手机连上来的时候就不用等
         Chip.warm()
+        a.prepare()
     }
 
     /** 投屏服务好了：交给界面用，把先前记着的昼夜补给它。 */

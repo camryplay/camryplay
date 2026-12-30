@@ -72,9 +72,12 @@ interface PairStore {
  * 投屏连接开头的两段握手，内容都是 TLV8。
  * 第一次见的手机先走 [setup]（固定口令的 SRP，互相交出长期公钥并记下来）；
  * 每次连接都走 [verify]（临时密钥交换，再用长期密钥互相签名），得到这次连接的共享密钥 [shared]。
- * [random] 给出指定个数的随机字节。
+ * [random] 给出指定个数的随机字节。[ready] 给出提前算好的那一份，没有就现算。
  */
-class Pairing(private val id: Identity, private val store: PairStore, private val random: (Int) -> ByteArray) {
+class Pairing(
+    private val id: Identity, private val store: PairStore, private val ready: () -> Srp? = { null },
+    private val random: (Int) -> ByteArray,
+) {
     /** 这次连接的共享密钥；verify 走完才有。后面所有通道的密钥都从它派生。 */
     var shared: ByteArray? = null
         private set
@@ -109,7 +112,7 @@ class Pairing(private val id: Identity, private val store: PairStore, private va
         }
         when (t[STATE]?.firstOrNull()?.toInt()) {
             1 -> {
-                val s = Srp(random(16), random(32))
+                val s = ready() ?: Srp(random(16), random(32))
                 srp = s
                 return Tlv8.encode(state(2), PUBLIC to s.publicKey, SALT to s.salt)
             }
@@ -200,7 +203,7 @@ class Pairing(private val id: Identity, private val store: PairStore, private va
 }
 
 /** SRP-6a 的服务端：3072 位的群、SHA-512、固定的用户名和口令（不用人输入）。 */
-internal class Srp(val salt: ByteArray, secret: ByteArray) {
+class Srp(val salt: ByteArray, secret: ByteArray) {
     val publicKey: ByteArray
     var key: ByteArray? = null
         private set

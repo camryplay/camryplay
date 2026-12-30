@@ -12,6 +12,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -92,7 +93,15 @@ class AirPlay(
     @Volatile
     private var night = false
 
+    /** 提前算好的一份配对数据，见 [prepare]。每份只用一次。 */
+    private val ready = AtomicReference<Srp>()
+
     val port: Int get() = server?.localPort ?: 0
+
+    /** 手机每次连上都要重新配对。车机这头有一半的大数运算和手机无关，趁手机还没来先算好，手机来了直接用。 */
+    fun prepare() {
+        if (ready.get() == null) ready.set(Srp(random(16), random(32)))
+    }
 
     /** 开始监听。[port] 给 0 由系统挑。返回实际的端口。 */
     fun start(port: Int = 7000, address: InetAddress? = null): Int {
@@ -128,6 +137,7 @@ class AirPlay(
             Thread({
                 x.run()
                 synchronized(this) { if (session === x) session = null }
+                if (server != null) prepare()               // 给下一次连接
             }, "airplay-control").start()
         }
     }
@@ -200,7 +210,7 @@ class AirPlay(
 
     private inner class Session(private val control: Socket) {
         private val peer: InetAddress = control.inetAddress
-        private val pairing = Pairing(id, store, random)
+        private val pairing = Pairing(id, store, { ready.getAndSet(null) }, random)
         @Volatile
         private var frames: Frames? = null
 
