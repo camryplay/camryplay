@@ -329,29 +329,29 @@ class Iap2Test {
         p.sync()
         assertEquals(listOf(Iap2Session.LINK), p.stages)
 
-        // 识别信息：336 字节，逐字节对
+        // 识别信息：322 字节，逐字节对（不报车道扩展字段，兼容旧版 iOS）
         val expected = hex(
-            """40 40 01 50 1D 01
+            """40 40 01 42 1D 01
             00 0B 00 00 54 6F 79 6F 74 61 00  00 09 00 01 38 31 39 42 00  00 0B 00 02 54 6F 79 6F 74 61 00
             00 09 00 03 30 30 30 31 00  00 08 00 04 31 2E 30 00  00 08 00 05 31 2E 30 00
             00 20 00 06 AA 01 AA 03 50 00 50 02 52 00 52 03 AE 00 AE 02 41 57 41 59 41 54 41 56 43 01 57 03
-            00 26 00 07 AA 00 AA 02 AA 04 AA 05 EA 00 EA 01 50 01 52 01 52 02 52 04 AE 01 41 58 41 55 43 00 4E 0D 4E 0E 57 02
+            00 24 00 07 AA 00 AA 02 AA 04 AA 05 EA 00 EA 01 50 01 52 01 52 02 AE 01 41 58 41 55 43 00 4E 0D 4E 0E 57 02
             00 05 00 08 00  00 06 00 09 00 14
             00 21 00 0A 00 05 00 00 01 00 13 00 01 63 6F 6D 2E 63 61 6D 72 79 2E 70 6C 61 79 00 00 05 00 02 00
             00 07 00 0C 65 6E 00  00 07 00 0D 65 6E 00
             00 2E 00 11 00 06 00 00 00 00 00 09 00 01 62 6C 75 65 00 00 04 00 02 00 0A 00 03 AA BB CC DD EE FF 00 09 00 04 62 6C 75 65 00 00 04 00 05
             00 2A 00 18 00 06 00 00 00 01 00 0E 00 01 43 61 6D 72 79 50 6C 61 79 00 00 04 00 02 00 06 00 03 00 01 00 04 00 04 00 04 00 05
-            00 3A 00 1E 00 06 00 00 00 2A 00 12 00 01 52 6F 75 74 65 47 75 69 64 61 6E 63 65 00 00 06 00 02 00 40
-                        00 06 00 04 00 40 00 06 00 06 00 08 00 06 00 07 00 40 00 06 00 08 00 08""",
+            00 2E 00 1E 00 06 00 00 00 2A 00 12 00 01 52 6F 75 74 65 47 75 69 64 61 6E 63 65 00 00 06 00 02 00 40
+                        00 06 00 04 00 40 00 06 00 06 00 08""",
         )
-        assertEquals(336, expected.size)
+        assertEquals(322, expected.size)
         val start = pkt(0x40, 145, 99, 10, msg(0x1D00))
         p.seq = 145
         p.s.onBytes(start, 0, start.size, 200)
-        // 整包也和样例一致：包头 seq 100、ack 145，数据校验 5B
+        // 整包也和样例一致：包头 seq 100、ack 145，数据校验 30
         val whole = p.raw.single()
-        assertEquals("FF 5A 01 5A 40 64 91 0A 0D", whole.copyOf(9).hex())
-        assertEquals(0x5B, whole.last().toInt() and 0xff)
+        assertEquals("FF 5A 01 4C 40 64 91 0A 1B", whole.copyOf(9).hex())
+        assertEquals(0x30, whole.last().toInt() and 0xff)
         assertEquals(expected.hex(), p.heard().single().hex())
 
         assertTrue(p.say(0x1D02).isEmpty())
@@ -535,23 +535,64 @@ class Iap2Test {
         val again = p.say(0x1D03, "00 06 00 06 43 01 00 06 00 07 43 00").single()
         val text = again.hex()
         assertTrue(text.contains("00 1E 00 06 AA 01 AA 03 50 00 50 02 52 00 52 03 AE 00 AE 02 41 57 41 59 41 54 41 56 57 03"))
-        assertTrue(text.contains("00 24 00 07 AA 00 AA 02 AA 04 AA 05 EA 00 EA 01 50 01 52 01 52 02 52 04 AE 01 41 58 41 55 4E 0D 4E 0E 57 02"))
+        assertTrue(text.contains("00 22 00 07 AA 00 AA 02 AA 04 AA 05 EA 00 EA 01 50 01 52 01 52 02 AE 01 41 58 41 55 4E 0D 4E 0E 57 02"))
         assertTrue(p.logs.last().contains("6:4301") && p.logs.last().contains("7:4300"))
         assertNull(p.closed)
         // 再被拒绝就不试了
         p.say(0x1D03, "00 06 00 06 57 03")
         assertEquals("手机拒绝了识别信息", p.closed)
 
-        // 别的参数被拒绝、或者鉴权消息被点名：没法继续
+        // 手机不认导航组件（30）：去掉导航组件重报，曲目和电话照常能订
+        val noRoute = Phone(tunnel = true, test = this)
+        noRoute.sync(); noRoute.say(0x1D00)
+        val without30 = noRoute.say(0x1D03, "00 04 00 1E").single().hex()
+        assertFalse(without30.contains("00 2E 00 1E"))
+        assertNull(noRoute.closed)
+        assertEquals(listOf("50 00", "41 54"), noRoute.say(0xAA05).map { it.copyOfRange(4, 6).hex() })
+
+        // 别的关键参数被拒绝、或者鉴权消息被点名：没法继续
         val q = Phone(test = this)
         q.sync(); q.say(0x1D00)
-        q.say(0x1D03, "00 04 00 1E")
+        q.say(0x1D03, "00 04 00 11")
         assertEquals("手机拒绝了识别信息", q.closed)
-        assertTrue(q.logs.last().contains("30"))
+        assertTrue(q.logs.last().contains("17"))
         val z = Phone(test = this)
         z.sync(); z.say(0x1D00)
         z.say(0x1D03, "00 06 00 06 AA 01")
         assertEquals("手机拒绝了识别信息", z.closed)
+    }
+
+    /** 旧版 iOS 不开投屏隧道时，蓝牙通道可以通过 subscribe 补订曲目和导航，且不会重复订。 */
+    @Test
+    fun bluetoothSessionSubscribesOnFallback() {
+        val p = Phone(tunnel = false, test = this)
+        p.sync()
+        assertTrue(p.say(0xAA05).isEmpty())
+        p.s.subscribe(300)
+        assertEquals(listOf("50 00", "52 00", "41 54"), p.heard().map { it.copyOfRange(4, 6).hex() })
+        p.s.subscribe(400)
+        assertTrue("已经订过不重复发", p.heard().isEmpty())
+    }
+
+    /** 隧道握手超时时会连同探测标记一起重发，并兼容手机主动发来的无 ACK SYN。 */
+    @Test
+    fun tunnelResendsMarkerOnSyncTimeoutAndAcceptsBareSyn() {
+        val w = Wire()
+        val l = Iap2Link(w, true)
+        l.start(0)
+        w.take()
+        l.tick(500)
+        val retry = w.take()
+        assertEquals(2, retry.size)
+        assertEquals(marker.hex(), retry[0].hex())
+        val bareSyn = pkt(0x80, 7, 0, 0, hex("01 04 FF FF 00 00 00 00 00 00 0A 00 02"))
+        l.onBytes(bareSyn, 0, bareSyn.size, 600)
+        val reply = w.take().single()
+        assertEquals(0xC0, reply[4].toInt() and 0xff)
+        assertEquals(7, reply[6].toInt() and 0xff)
+        val synAck2 = pkt(0xC0, 7, 99, 0, hex("01 04 FF FF 00 00 00 00 00 00 0A 00 02"))
+        l.onBytes(synAck2, 0, synAck2.size, 610)
+        assertTrue(l.up)
     }
 
     @Test

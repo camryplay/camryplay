@@ -156,6 +156,7 @@ class Iap2Link(private val host: Host, private val tunnel: Boolean) {
             }
             SYNC -> if (now >= timer) {
                 if (++tries > 20) return die("手机没有回应同步")
+                if (tunnel) host.write(MARKER, MARKER.size)
                 host.write(synBytes, synBytes.size)
                 timer = now + 500
             }
@@ -320,9 +321,9 @@ class Iap2Link(private val host: Host, private val tunnel: Boolean) {
     }
 
     private fun onSyn(ctrl: Int, pseq: Int, pack: Int, off: Int, n: Int) {
-        if (ctrl and ACK == 0 || n < 10 || rx[off].toInt() != 1) return
+        if (n < 10 || rx[off].toInt() != 1) return
         if (state == SYNC) {
-            if (pack != FIRST_SEQ) return
+            if (ctrl and ACK != 0 && pack != FIRST_SEQ) return
             peerWindow = rx[off + 1].toInt() and 0xff
             peerMaxLen = u16(rx, off + 2)
             peerRto = u16(rx, off + 4)
@@ -333,6 +334,15 @@ class Iap2Link(private val host: Host, private val tunnel: Boolean) {
             peerSeq = pseq
             peerSynSeq = pseq
             peerSyn = rx.copyOfRange(off, off + n)
+            if (ctrl and ACK == 0) {
+                // 手机主动发起 SYN（不带 ACK）：回带 ACK 的同步包，等它确认
+                val p = synBytes.copyOf()
+                p[4] = (SYN or ACK).toByte()
+                p[6] = peerSeq.toByte()
+                p[8] = (-sum(p, 0, 8)).toByte()
+                host.write(p, p.size)
+                return
+            }
             state = UP
             sendAck()
             host.onLinkUp()

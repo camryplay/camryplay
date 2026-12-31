@@ -228,9 +228,8 @@ class AirPlay(
         @Volatile
         private var eventFrames: Frames? = null
 
-        /** 事件通道连上以后才收东西；所有发给手机的命令都从这里排队出去。 */
-        @Volatile
-        private var outbox: Outbox? = null
+        /** 发给手机的命令都从这里排队出去；会话建立就备好，免得事件通道连上前的隧道 iAP2 握手包被丢掉。 */
+        private val outbox = Outbox()
         private var cseq = 0
 
         // 触摸命令整条预先拼好，每次只改 CSeq 和 12 字节报告
@@ -272,7 +271,7 @@ class AirPlay(
                 closers.clear()
             }
             synchronized(audio) { for (a in audio) a?.close() }
-            outbox?.close()
+            outbox.close()
             frames?.closeWrite()
             eventFrames?.closeWrite()
             if (shared != null) host.onSessionEnd(reason)
@@ -484,15 +483,16 @@ class AirPlay(
             // 这条通道上密钥的名字是从车机这头看的
             val f = Frames(shared!!, "Events-Salt", "Events-Read-Encryption-Key", "Events-Write-Encryption-Key")
             val o = c.getOutputStream()
-            val box = Outbox()
             eventFrames = f
-            outbox = box
             if (ended) {
                 f.closeWrite()
-                box.close()
+                outbox.close()
+            } else {
+                // 连上后第一条固定报当前昼夜，再放出排队中的命令（例如早到的 iAP2 隧道握手）
+                val init = Plist.encode(linkedMapOf<String, Any?>("type" to "setNightMode", "params" to mapOf("nightMode" to night)))
+                writeCommand(f, o, init)
+                thread("airplay-send") { sendLoop(outbox, f, o) }
             }
-            thread("airplay-send") { sendLoop(box, f, o) }
-            command("setNightMode", mapOf("nightMode" to night))
             try {
                 val input = c.getInputStream()
                 val box = Replies()
@@ -524,13 +524,18 @@ class AirPlay(
         fun hid(uid: String, report: ByteArray) = post(Plist.encode(linkedMapOf("type" to "hidSendReport", "uuid" to uid, "hidReport" to report)))
 
         private fun post(body: ByteArray) {
-            val box = outbox ?: return
+            if (ended) return
             // 队列满了说明手机很久没有收事件通道上的东西：这个会话已经没法用了
-            if (!box.command(body)) end("事件通道堵住了")
+            if (!outbox.command(body)) end("事件通道堵住了")
         }
 
         fun touch(report: ByteArray) {
-            outbox?.touch(report)
+            if (!ended) outbox.touch(report)
+        }
+
+        private fun writeCommand(f: Frames, o: OutputStream, body: ByteArray) {
+            val head = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ${body.size}\r\nCSeq: ${++cseq}\r\n\r\n".toByteArray(Charsets.US_ASCII)
+            f.write(o, head + body, 0, head.size + body.size)
         }
 
         /** 发送线程：队列里有东西就取出来发。 */
@@ -550,8 +555,7 @@ class AirPlay(
                     System.arraycopy(report, 0, touchMsg, n + touchAt, 12)
                     f.write(o, touchMsg, 0, n + touchBody.size)
                 } else {
-                    val head = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ${x.size}\r\nCSeq: ${++cseq}\r\n\r\n".toByteArray(Charsets.US_ASCII)
-                    f.write(o, head + x, 0, head.size + x.size)
+                    writeCommand(f, o, x)
                 }
             }
         }

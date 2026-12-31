@@ -37,6 +37,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 两下上一首隔多久以内算双击。实车日志里有意快按，多数隔 0.2–0.3 秒。 */
     private const val DOUBLE_MS = 400L
 
+    /** 手机连上投屏后等多久还没建立 iAP2 隧道，就启用蓝牙串口兜底（主要兼容 iOS 18 以下旧系统）。 */
+    private const val TUNNEL_FALLBACK_MS = 4_000L
+
     /** 界面大小三档（小、中、大）报给手机的屏幕物理宽度，毫米。报得越小，手机把界面画得越大。 */
     private val WIDTH_MM = intArrayOf(300, 250, 200)
 
@@ -74,6 +77,15 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 正在投屏，或者正要出画面。 */
     val live get() = iap != null
     private var tunnel: Iap2Session? = null
+    @Volatile
+    private var tunnelReady = false
+    @Volatile
+    private var releasePending = false
+    @Volatile
+    private var firstShown = false
+    private val fallback = Runnable {
+        if (iap != null && !tunnelReady && !Wired.running) Bluetooth.fallback()
+    }
     private val tick = Runnable {
         tunnel?.tick(SystemClock.uptimeMillis())
         arm()
@@ -323,6 +335,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         synchronized(this) {
             iapThread = t
             iap = Handler(t.looper).also { guide = Guide(it) }
+            tunnelReady = false
+            releasePending = false
+            firstShown = false
         }
         main.post {
             val now = SystemClock.uptimeMillis()
@@ -330,6 +345,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             if (Session.state != Session.CONNECTING) Session.begin("iPhone", now, Wired.running)
             Session.reach(2, now)
             Logs.core("手机 $phone 连上了投屏")
+            main.removeCallbacks(fallback)
             sentTitle = ""
             sentArtist = ""
             sentAlbum = ""
@@ -347,8 +363,15 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         when (type) {
             "requestUI" -> main.post { onLeave?.run() }
             "disableBluetooth" -> {
-                Logs.core("手机要求放开蓝牙，改用投屏隧道")
-                Bluetooth.release()
+                if (tunnelReady || Wired.running) {
+                    Logs.core("手机要求放开蓝牙，改用投屏隧道")
+                    Bluetooth.release()
+                } else {
+                    // 旧版 iOS 可能不开或晚开 type-130 隧道：等隧道鉴权通过再放开蓝牙，超时则走蓝牙兜底
+                    Logs.core("手机要求放开蓝牙，等投屏隧道就绪后再释放")
+                    releasePending = true
+                    armFallback()
+                }
             }
             else -> Logs.v { "手机命令 $type" }     // duckAudio、unduckAudio 也到这里：播报时压不压音乐由车机管
         }
@@ -381,6 +404,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             guide = null
             iapThread = null
             iap = null
+            tunnelReady = false
+            releasePending = false
+            firstShown = false
         }
         h?.post {
             tunnel?.close()
@@ -394,6 +420,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         main.post {
             Logs.core("投屏结束：$reason")
             main.removeCallbacks(darken)
+            main.removeCallbacks(fallback)
             // 仪表上我们写过的曲目清掉；没写过就不碰，免得抹掉车机自己的
             val wrote = sentTitle.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)
             sentTitle = ""
@@ -445,10 +472,37 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     override fun onStage(stage: Int) {
         when (stage) {
-            Iap2Session.AUTHENTICATED -> Logs.core("隧道里的 iAP2 鉴权通过")
+            Iap2Session.AUTHENTICATED -> {
+                tunnelReady = true
+                main.removeCallbacks(fallback)
+                Logs.core("隧道里的 iAP2 鉴权通过")
+                if (releasePending) {
+                    releasePending = false
+                    Bluetooth.release()
+                }
+                if (firstShown) Bluetooth.part()
+            }
             Iap2Session.STARTED -> Logs.v { "隧道里的 iAP2 已下发投屏入口" }
             else -> Logs.v { "隧道里的 iAP2 链路建立" }
         }
+    }
+
+    private fun armFallback() {
+        main.removeCallbacks(fallback)
+        if (!tunnelReady && !Wired.running) main.postDelayed(fallback, TUNNEL_FALLBACK_MS)
+    }
+
+    /** 蓝牙通道作为旧版 iOS 兜底收到的曲目、导航、电话；一旦隧道就绪或正在走有线就忽略。 */
+    internal fun onFallbackTrack(s: Iap2Session) {
+        if (!tunnelReady && !Wired.running && iap != null) onTrack(s)
+    }
+
+    internal fun onFallbackRoute(s: Iap2Session) {
+        if (!tunnelReady && !Wired.running && iap != null) onRoute(s)
+    }
+
+    internal fun onFallbackCall(s: Iap2Session) {
+        if (!tunnelReady && !Wired.running && iap != null) onCall(s)
     }
 
     override fun onTrack(s: Iap2Session) {
@@ -537,8 +591,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     override fun onFirstFrame(shown: Boolean) {
-        // 等出了画面才断开蓝牙电话：断开那一下蓝牙很忙，早做的话画面要晚半秒（实测）
-        Bluetooth.part()
+        firstShown = true
+        // 等出了画面、且投屏 iAP2 隧道已经通了（或有线直连）再断开蓝牙电话：旧版 iOS 没建隧道时需要留着蓝牙收曲目和导航
+        if (tunnelReady || Wired.running) Bluetooth.part() else armFallback()
         main.post {
             val now = SystemClock.uptimeMillis()
             if (Session.state == Session.CONNECTING) {

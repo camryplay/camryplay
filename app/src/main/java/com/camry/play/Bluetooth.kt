@@ -1013,6 +1013,18 @@ internal object Bluetooth : IBinder.DeathRecipient {
         }
     }
 
+    /** 手机没有建立投屏 iAP2 隧道（如旧版 iOS）：在现有蓝牙串口上补订曲目、导航和电话作为兜底。哪条线程都能调。 */
+    fun fallback() {
+        bt?.post {
+            if (Wired.busy) return@post
+            val s = session ?: return@post
+            if (port < 0) return@post
+            Logs.core("未建立投屏 iAP2 隧道，改用蓝牙通道接收曲目和导航")
+            s.subscribe(SystemClock.uptimeMillis())
+            arm()
+        }
+    }
+
     /** 手机已经连上 Wi-Fi、iAP2 改走投屏隧道了，或者用户取消了：蓝牙串口用完了，断开它。哪条线程都能调。 */
     fun release() {
         bt?.post {
@@ -1261,9 +1273,10 @@ internal object Bluetooth : IBinder.DeathRecipient {
             }
         }
 
-        // 曲目和导航等手机连上 Wi-Fi 以后在投屏隧道里收，这里不用
-        override fun onTrack(s: Iap2Session) {}
-        override fun onRoute(s: Iap2Session) {}
+        // 正常走投屏隧道；旧版 iOS 没建隧道时由 [fallback] 订阅后转交 [Cast]
+        override fun onTrack(s: Iap2Session) = Cast.onFallbackTrack(s)
+        override fun onRoute(s: Iap2Session) = Cast.onFallbackRoute(s)
+        override fun onCall(s: Iap2Session) = Cast.onFallbackCall(s)
 
         override fun onClosed(reason: String) {
             Logs.warn("蓝牙上的 iAP2 断了：$reason")
