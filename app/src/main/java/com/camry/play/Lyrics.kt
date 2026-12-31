@@ -58,6 +58,10 @@ internal class Lyrics {
     private var last = 0
     private var duration = 0L
     private var changes = 0
+    // 专辑为空、歌手不变只换歌名（原位歌词）时，记住这首歌最初报过的歌名
+    private var inPlaceSong = ""
+    private var inPlaceArtist = ""
+    private var inPlaceDuration = 0L
 
     /** 手机刚连上。 */
     fun join() {
@@ -69,6 +73,9 @@ internal class Lyrics {
         lost = false
         began = -1
         at = 0
+        inPlaceSong = ""
+        inPlaceArtist = ""
+        inPlaceDuration = 0
     }
 
     /** 手机每次报曲目都调（播放时每秒一次）。[now] 是开机以来的毫秒数，[elapsed] 是放到哪了。返回 [on]。 */
@@ -126,6 +133,30 @@ internal class Lyrics {
                 return found(songs[i], artists[i], albums[i])
             }
         }
+        // 专辑为空、歌手不变、时长不变，歌名变了：原位歌词（或歌手里是「歌名 - 歌手」的半角写法）
+        if (album.isEmpty() && artist.isNotEmpty() && duration > 0) {
+            if (artist != inPlaceArtist || duration != inPlaceDuration) {
+                inPlaceSong = title
+                inPlaceArtist = artist
+                inPlaceDuration = duration
+            } else if (title.isNotEmpty() && title != inPlaceSong) {
+                this.duration = duration
+                val hyphen = singleHyphen(artist)
+                if (hyphen > 0) {
+                    val name = artist.substring(0, hyphen).trim()
+                    val singer = artist.substring(hyphen + HYPHEN.length).trim()
+                    if (name.isNotEmpty() && singer.isNotEmpty()) {
+                        if (name != songs[last] || singer != artists[last] || albums[last].isNotEmpty()) keep(name, singer, "")
+                        return found(name, singer, "")
+                    }
+                }
+                if (inPlaceSong.isNotEmpty()) return found(inPlaceSong, artist, "")
+            }
+        } else if (album.isNotEmpty()) {
+            inPlaceSong = ""
+            inPlaceArtist = ""
+            inPlaceDuration = 0
+        }
         val whole = duration > 0 && duration == this.duration && artist.isNotEmpty() && album.isNotEmpty()
         val same = whole && artist == artists[last] && album == albums[last]
         if (!proven && whole) {
@@ -153,6 +184,12 @@ internal class Lyrics {
         if (title != songs[last] || artist != artists[last] || album != albums[last]) keep(title, artist, album)
         on = false
         return false
+    }
+
+    /** 恰好出现一次「 - 」且两边都有字时返回分隔位置，否则 -1。 */
+    private fun singleHyphen(s: String): Int {
+        val i = s.indexOf(HYPHEN)
+        return if (i > 0 && i + HYPHEN.length < s.length && s.indexOf(HYPHEN, i + HYPHEN.length) < 0) i else -1
     }
 
     /** [both] 是不是「[a]/[b]」。 */
@@ -187,8 +224,9 @@ internal class Lyrics {
     }
 
     private companion object {
-        const val KEEP = 4
+        const val KEEP = 8
         const val DASH = " — "
+        const val HYPHEN = " - "
         const val WAIT_MS = 15_000L
         const val BACK_MS = 1500L
         const val JOIN_MS = 5000L

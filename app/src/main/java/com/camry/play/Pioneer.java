@@ -191,6 +191,7 @@ final class Pioneer {
         track.setTrackName(title);
         track.setArtistName(artist);
         track.setAlbumName(album);
+        track.setSourceName("CarPlay");
         return meter.setAudioIQTInfo(track);
     }
 

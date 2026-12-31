@@ -37,6 +37,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 两下上一首隔多久以内算双击。实车日志里有意快按，多数隔 0.2–0.3 秒。 */
     private const val DOUBLE_MS = 400L
 
+    /** 切歌或歌词切换时，如果先到了空歌手/空专辑的半成品包，稍微等一下完整包再发给仪表。 */
+    private const val BLANK_HOLD_MS = 250L
+
     /** 归还主音频后等多久再检查手机是不是仍在静默播放（进度在走但没有开音乐流）。 */
     private const val SILENT_PLAY_MS = 400L
 
@@ -111,10 +114,14 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         }
     }
 
-    // 上一次发给仪表的曲目，只在主线程用
+    // 上一次应发给仪表的曲目，和最近一次实际推给仪表的曲目，只在主线程用
     private var sentTitle = ""
     private var sentArtist = ""
     private var sentAlbum = ""
+    private var pushedTitle = ""
+    private var pushedArtist = ""
+    private var pushedAlbum = ""
+    private val pushBlank = Runnable { pushTrack(force = false) }
     private val lyrics = Lyrics()
     private var singing = false
     private var astray = false
@@ -399,9 +406,13 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             Session.reach(2, now)
             Logs.core("手机 $phone 连上了投屏")
             main.removeCallbacks(fallback)
+            main.removeCallbacks(pushBlank)
             sentTitle = ""
             sentArtist = ""
             sentAlbum = ""
+            pushedTitle = ""
+            pushedArtist = ""
+            pushedAlbum = ""
             lyrics.join()
             astray = false
             // 曲目可能比这一步先到：改好以后再发一遍，仪表才会重画
@@ -476,11 +487,15 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             Logs.core("投屏结束：$reason")
             main.removeCallbacks(darken)
             main.removeCallbacks(fallback)
+            main.removeCallbacks(pushBlank)
             // 仪表上我们写过的曲目清掉；没写过就不碰，免得抹掉车机自己的
             val wrote = sentTitle.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)
             sentTitle = ""
             sentArtist = ""
             sentAlbum = ""
+            pushedTitle = ""
+            pushedArtist = ""
+            pushedAlbum = ""
             // 先把名字和图标改回去再清，仪表才会用原来的重画。这中间又连上、已经有新曲目的话就不清了
             Meter.cast(false) { if (sentTitle.isNotEmpty()) trackAgain() else if (wrote) Car.sendTrack("", "", "", null) }
             if (Session.state == Session.CONNECTING) {
@@ -586,20 +601,34 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             // 刚连上还分不清哪项是歌手：先不发，免得仪表上错位
             if (!lyrics.sure) return@post
             // 歌名里是歌词：换回真正的歌名、歌手、专辑。开着「仪表歌词」就第一行留着歌词，
-            // 没有专辑时第三行放歌名；仪表没开第三行就照手机给的（歌词、歌名），不然看不到歌名。歌词和声音对不上的这首不放歌词
+            // 有第三行时把专辑栏换成歌名，这样能同时看到歌词、歌手和歌名；没开第三行就照手机给的（歌词、歌名）。歌词和声音对不上的这首不放歌词
             val words = sings && !lyrics.lost && Prefs.on(Prefs.METER_LYRICS)
             val raw = !sings || words && !Prefs.on(Prefs.METER_NAME)
             val first = if (raw || words) title else lyrics.song
             val second = if (raw) artist else lyrics.artist
-            val third = if (raw) album else if (words) lyrics.album.ifEmpty { lyrics.song } else lyrics.album
-            // 播放进度每秒都会来一次，只有内容变了才发给仪表
-            if (first == sentTitle && second == sentArtist && third == sentAlbum) return@post
+            val third = if (raw) album else if (words) lyrics.song.ifEmpty { lyrics.album } else lyrics.album
             sentTitle = first
             sentArtist = second
             sentAlbum = third
-            // 调试页在轮播图标时，歌名那行写着编号，先不盖掉
-            if (first.isNotEmpty() && Prefs.on(Prefs.METER_TRACK) && Meter.trial < 0) Car.sendTrack(first, second, third, null)
+            // 切歌分包时歌手、专辑偶尔晚一包到：先等一小会儿，完整包到了直接发完整内容，免得仪表闪白或丢行
+            main.removeCallbacks(pushBlank)
+            if (first.isNotEmpty() && second.isEmpty() && third.isEmpty() && pushedTitle.isNotEmpty()) {
+                main.postDelayed(pushBlank, BLANK_HOLD_MS)
+                return@post
+            }
+            pushTrack(force = false)
         }
+    }
+
+    /** 把当前应显示的曲目推给仪表。当前音源不是爱趣听时先记着不推，切回来再推（[trackAgain]）。只在主线程调。 */
+    private fun pushTrack(force: Boolean) {
+        if (sentTitle.isEmpty() || !Prefs.on(Prefs.METER_TRACK) || Meter.trial >= 0) return
+        if (Car.sourceState[0] == '+' && !Route.ours) return
+        if (!force && sentTitle == pushedTitle && sentArtist == pushedArtist && sentAlbum == pushedAlbum) return
+        pushedTitle = sentTitle
+        pushedArtist = sentArtist
+        pushedAlbum = sentAlbum
+        Car.sendTrack(sentTitle, sentArtist, sentAlbum, null)
     }
 
     /** 去掉看不见的排版字符：有的音乐软件在几个歌手中间夹着零宽空格，仪表的字库里没有。 */
@@ -607,10 +636,14 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     private fun hidden(c: Char) = Character.getType(c) == Character.FORMAT.toInt()
 
-    /** 仪表来要曲目：把写过的再发一遍。没写过就不碰。只在主线程调。 */
+    /** 仪表来要曲目、或者切回爱趣听音源：把写过的再发一遍。没写过就不碰。只在主线程调。 */
     fun trackAgain() {
         if (sentTitle.isEmpty() || !Prefs.on(Prefs.METER_TRACK)) return
+        main.removeCallbacks(pushBlank)
         Logs.v { "仪表曲目补发：$sentTitle" }
+        pushedTitle = sentTitle
+        pushedArtist = sentArtist
+        pushedAlbum = sentAlbum
         Car.sendTrack(sentTitle, sentArtist, sentAlbum, null)
     }
 

@@ -2,6 +2,8 @@ package com.camry.play
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 
 /**
  * 投屏的声音从车机的哪条通道出去，和出声、录音要向车机拿的几样东西。
@@ -27,6 +29,8 @@ object Route {
 
     private var manager: AudioManager? = null
     private var me = ""
+    private val main = Handler(Looper.getMainLooper())
+    private val resend = Runnable { Cast.trackAgain() }
 
     // 现在要什么
     private var music = false
@@ -144,6 +148,10 @@ object Route {
                 blue = false
             }
             if (now == Pioneer.MEDIA_SOURCE) {
+                // 音源切回爱趣听时补发曲目：之前不在 300 时发出去的会被仪表服务丢掉，600ms 后再兜底一次防原厂 av 覆写
+                main.removeCallbacks(resend)
+                main.post(resend)
+                main.postDelayed(resend, 600L)
                 if (music) {
                     confirmFocus(gen)
                     if (prev >= 0 && prev != Pioneer.MEDIA_SOURCE) restoreAudio()

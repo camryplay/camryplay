@@ -43,6 +43,10 @@
 #define ALBUM 0x14a
 #define ICONS 20
 #define STOCK_ICON 0x10
+/* processIQTData 就在 makeIQTInfo 前面 0x110 字节；+0x20 处的 12 字节用来拦截原厂 av 的空音源覆写。 */
+#define GUARD_REL 0x20
+#define GUARD_SIZE 12
+#define PROC_DELTA 0x110
 
 /* 短字符串在内存里的样子：第一个字节是长度乘 2，后面是内容和结尾的 0。 */
 static const uint8_t STOCK_NAME[11] = {18, 0xe7, 0x88, 0xb1, 0xe8, 0xb6, 0xa3, 0xe5, 0x90, 0xac, 0};
@@ -50,31 +54,49 @@ static const uint8_t OUR_NAME[11] = {14, 'C', 'a', 'r', 'P', 'l', 'a', 'y', 0, 0
 static const uint8_t CONTEXT[6] = {0x18, 0xbf, 0x03, 0x20, 0x68, 0x60};
 
 /*
+ * processIQTData + 0x20 的 12 字节：原样先打一行日志，再判当前音源 == 0x1d（爱趣听），否则跳到 +0xaa 返回。
+ * 换成：判当前音源 == 0x1d，且传入的 source_name 非空（首字节 != 0）；否则同样跳到 +0xaa 忽略。
+ * 原厂 av 发来清屏/应答时 source_name 是空的，这样就不会把我们写好的歌名、歌手、专辑冲掉。
+ */
+static const uint8_t GUARD_TMPL[GUARD_SIZE] = {
+    0x03, 0x20, 0x00, 0x00, 0x00, 0x00, 0xe0, 0x69, 0x1d, 0x28, 0x4e, 0xd1,
+};
+static const uint8_t GUARD_OURS[GUARD_SIZE] = {
+    0xe0, 0x69, 0x1d, 0x28, 0x51, 0xd1, 0x28, 0x78, 0x00, 0x28, 0x4e, 0xd0,
+};
+
+/*
  * 两版库（1.000062、065 是一版，1.000132 和之后是另一版）只有位置和跳转的距离不一样。
  * 原来那段：记下歌手那一行属于哪个音源，让 r9 指向歌手，打一行日志。换成：
- *   str r0,[r5,#0x6c]    歌手那一行属于哪个音源（原来就有）
- *   str r0,[r5,#0x7c]    第三行也是
- *   movs r1,#2
- *   str r1,[r5,#0x18]    第三行前面的小图标：专辑（USB 音乐也是 2）
- *   add r0,r5,#0x80
- *   add r1,r9,#0x28
- *   blx 字符串赋值        第三行 = 专辑
- *   add r9,r9,#0x1c      r9 指向歌手（原来就有）
+ *   str r0,[r5,#0x6c]       歌手那一行属于哪个音源（原来就有）
+ *   str r0,[r5,#0x7c]       第三行也是
+ *   ldrb.w r1,[r9,#0x28]    专辑是否为空（短/长串首字节为 0 即空串）
+ *   cmp r1,#0
+ *   it ne
+ *   movne r1,#2             专辑非空时第三行显示专辑小图标 2，空串时为 0
+ *   str r1,[r5,#0x18]
+ *   add.w r0,r5,#0x80
+ *   add.w r1,r9,#0x28
+ *   blx 字符串赋值          第三行 = 专辑
+ *   add.w r9,r9,#0x1c       r9 指向歌手（原来就有）
  *   b 到这段后面
  */
 #define OLD(a, b) { \
     0x42, 0x46, 0xe8, 0x66, 0x19, 0xf8, 0x1c, 0x0f, 0x1e, 0x4b, 0xd9, 0xf8, 0x08, 0x10, 0x10, 0xf0, 0x01, 0x0f, 0x7b, \
     0x44, 0x4f, 0xf0, 0x03, 0x00, 0x08, 0xbf, 0x09, 0xf1, 0x01, 0x01, 0x00, 0x91, 0x31, 0x46, 0xde, 0xf7, a, b }
-#define NEW(a, b) { \
+#define PREV_NEW(a, b) { \
     0xe8, 0x66, 0xe8, 0x67, 0x02, 0x21, 0xa9, 0x61, 0x05, 0xf1, 0x80, 0x00, 0x09, 0xf1, 0x28, 0x01, 0xe0, 0xf7, a, \
     b, 0x09, 0xf1, 0x1c, 0x09, 0x05, 0xe0, 0x00, 0xbf, 0x00, 0xbf, 0x00, 0xbf, 0x00, 0xbf, 0x00, 0xbf, 0x00, 0xbf }
+#define NEW(a, b) { \
+    0xe8, 0x66, 0xe8, 0x67, 0x99, 0xf8, 0x28, 0x10, 0x00, 0x29, 0x18, 0xbf, 0x02, 0x21, 0xa9, 0x61, 0x05, 0xf1, 0x80, \
+    0x00, 0x09, 0xf1, 0x28, 0x01, 0xe0, 0xf7, a, b, 0x09, 0xf1, 0x1c, 0x09, 0x01, 0xe0, 0x00, 0xbf, 0x00, 0xbf }
 #define SIZE 38
 static const struct {
     uint32_t make;                /* makeIQTInfo 在哪 */
-    uint8_t stock[SIZE], ours[SIZE];
+    uint8_t stock[SIZE], prev[SIZE], ours[SIZE];
 } VERSIONS[2] = {
-    {0x499d8, OLD(0x7c, 0xee), NEW(0xce, 0xed)},
-    {0x49a28, OLD(0x54, 0xee), NEW(0xa6, 0xed)},
+    {0x499d8, OLD(0x7c, 0xee), PREV_NEW(0xce, 0xed), NEW(0xca, 0xed)},
+    {0x49a28, OLD(0x54, 0xee), PREV_NEW(0xa6, 0xed), NEW(0xa2, 0xed)},
 };
 
 static int mem = -1;
@@ -150,8 +172,8 @@ static int hold(pid_t tid) {
     return 0;
 }
 
-/* 叫停全部线程，而且没有谁正跑在 [from, from + SIZE) 里。没做到就全放开，返回 0。 */
-static int freeze(pid_t pid, uint32_t from) {
+/* 叫停全部线程，而且没有谁正跑在要改的代码段里。没做到就全放开，返回 0。 */
+static int freeze(pid_t pid, uint32_t from, uint32_t len) {
     char path[64];
     int more = 1;
     snprintf(path, sizeof path, "/proc/%d/task", pid);
@@ -166,7 +188,7 @@ static int freeze(pid_t pid, uint32_t from) {
             for (int i = 0; i < holding && !known; i++) known = held[i] == tid;
             if (known) continue;
             struct pt_regs r;
-            if (!hold(tid) || ptrace(PTRACE_GETREGS, tid, 0, &r) < 0 || (uint32_t)r.ARM_pc - from < SIZE) {
+            if (!hold(tid) || ptrace(PTRACE_GETREGS, tid, 0, &r) < 0 || (uint32_t)r.ARM_pc - from < len) {
                 closedir(d);
                 release();
                 return 0;
@@ -178,16 +200,32 @@ static int freeze(pid_t pid, uint32_t from) {
     return holding > 0;
 }
 
-static int rewrite(pid_t pid, uint32_t at, const uint8_t *code) {
+static int rewrite(pid_t pid, uint32_t at, const uint8_t *code, size_t len) {
     for (int i = 0; i < 20; i++) {
-        if (freeze(pid, at)) {
-            int ok = poke(at, code, SIZE);
+        if (freeze(pid, at, (uint32_t)len)) {
+            int ok = poke(at, code, len);
             release();
             return ok;
         }
         usleep(10000);
     }
     return 0;
+}
+
+/* 从只读磁盘上的原库读出 processIQTData + 0x20 的原版 12 字节并校验模板（2..5 字节是 Thumb-2 BLX）。 */
+static int read_disk_guard(uint32_t file_off, uint8_t out[GUARD_SIZE]) {
+    int fd = open(LIBRARY, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int ok = pread64(fd, out, GUARD_SIZE, file_off) == GUARD_SIZE;
+    close(fd);
+    if (!ok) return 0;
+    for (int i = 0; i < GUARD_SIZE; i++) {
+        if (i >= 2 && i < 6) continue;
+        if (out[i] != GUARD_TMPL[i]) return 0;
+    }
+    uint16_t hw1 = (uint16_t)out[2] | ((uint16_t)out[3] << 8);
+    uint16_t hw2 = (uint16_t)out[4] | ((uint16_t)out[5] << 8);
+    return (hw1 & 0xf800u) == 0xf000u && (hw2 & 0xd001u) == 0xc000u;
 }
 
 /* 名字正好是 [NAVI] 的进程；它另外几个带冒号后缀的不碰仪表。 */
@@ -271,23 +309,32 @@ int main(int argc, char **argv) {
     mem = open(path, O_RDWR | O_CLOEXEC);
     if (mem < 0) return say(2, "none", "读不了仪表服务的内存");
 
-    /* 核对：三处都得认识 */
+    /* 核对：三处都得认识（兼容上一版已打入内存的专辑补丁，方便免重启升级） */
     uint8_t name[sizeof OUR_NAME], head[10], code[SIZE];
     int v = 0;
     for (; v < 2; v++) {
         uint32_t make = library + VERSIONS[v].make;
         if (peek(make + BEFORE, head, sizeof head) && !memcmp(head, CONTEXT, sizeof CONTEXT) && head[6] <= ICONS &&
             head[7] == 0x20 && head[8] == 0xa8 && head[9] == 0x60 && peek(make + ALBUM, code, SIZE) &&
-            (!memcmp(code, VERSIONS[v].stock, SIZE) || !memcmp(code, VERSIONS[v].ours, SIZE))) break;
+            (!memcmp(code, VERSIONS[v].stock, SIZE) || !memcmp(code, VERSIONS[v].prev, SIZE) ||
+             !memcmp(code, VERSIONS[v].ours, SIZE))) break;
     }
     if (v == 2 || !peek(library + NAME, name, sizeof name) ||
         (memcmp(name, STOCK_NAME, sizeof name) && memcmp(name, OUR_NAME, sizeof name)))
         return say(3, "none", "不认识这一版仪表服务");
     uint32_t make = library + VERSIONS[v].make;
 
+    /* 校验 processIQTData + 0x20 的防空源覆写位点：磁盘原字节与内存均匹配才操作。 */
+    uint32_t guard_vaddr = VERSIONS[v].make - PROC_DELTA + GUARD_REL;
+    uint32_t guard_at = library + guard_vaddr;
+    uint8_t guard_disk[GUARD_SIZE], guard_now[GUARD_SIZE];
+    int has_guard = read_disk_guard(guard_vaddr - BASE, guard_disk) && peek(guard_at, guard_now, GUARD_SIZE) &&
+                    (!memcmp(guard_now, guard_disk, GUARD_SIZE) || !memcmp(guard_now, GUARD_OURS, GUARD_SIZE));
+
     if (look) {
-        printf("ok 名字%s，图标 %d，专辑%s\n", memcmp(name, OUR_NAME, sizeof name) ? "是原样" : "是 CarPlay", head[6],
-               memcmp(code, VERSIONS[v].ours, SIZE) ? "不填" : "填");
+        printf("ok 名字%s，图标 %d，专辑%s%s\n", memcmp(name, OUR_NAME, sizeof name) ? "是原样" : "是 CarPlay", head[6],
+               !memcmp(code, VERSIONS[v].stock, SIZE) ? "不填" : "填",
+               has_guard ? (!memcmp(guard_now, GUARD_OURS, GUARD_SIZE) ? "，空源已防" : "，空源未防") : "");
         return 0;
     }
 
@@ -296,7 +343,12 @@ int main(int argc, char **argv) {
     uint8_t number = icon;
     if (memcmp(name, want_name, sizeof name) && !poke(library + NAME, want_name, sizeof name)) return say(5, "no", "名字写不进去");
     if (head[6] != number && !poke(make + ICON, &number, 1)) return say(5, "no", "图标写不进去");
-    if (memcmp(code, want_code, SIZE) && !rewrite(pid, make + ALBUM, want_code)) return say(5, "no", "专辑那段写不进去，仪表服务停不下来");
+    if (memcmp(code, want_code, SIZE) && !rewrite(pid, make + ALBUM, want_code, SIZE)) return say(5, "no", "专辑那段写不进去，仪表服务停不下来");
+    if (has_guard) {
+        const uint8_t *want_guard = apply ? GUARD_OURS : guard_disk;
+        if (memcmp(guard_now, want_guard, GUARD_SIZE) && !rewrite(pid, guard_at, want_guard, GUARD_SIZE))
+            return say(5, "no", "防空源那段写不进去，仪表服务停不下来");
+    }
     return say(0, "ok", apply ? "改好了" : "改回原样了");
 }
 

@@ -204,7 +204,7 @@ fun mediaPage(a: MainActivity): Page = Page(a.col().apply {
         Stepper(a, Prefs[Prefs.METER_ICON], "", 0, Meter.ICONS, 1) { Prefs[Prefs.METER_ICON] = it }, h = h)
     icon = listOf(getChildAt(childCount - 2), getChildAt(childCount - 1))
     if (!Prefs.on(Prefs.METER_NAME)) for (v in icon) v.visibility = View.GONE
-    setting("仪表歌词", "有车载歌词时显示歌词，否则显示歌名", a.toggle(Prefs.METER_LYRICS), h = h)
+    setting("仪表歌词", "有车载歌词时显示歌词，专辑栏改为歌名", a.toggle(Prefs.METER_LYRICS), h = h)
     setting("播报降音", "播报时压低音乐", a.toggle(Prefs.DUCK), h = h)
     setting("方向盘切歌", "左右键切换上一首、下一首", a.toggle(Prefs.WHEEL), h = h)
     setting("双击暂停", "连按两下上一首暂停；上一首会慢 0.4 秒", a.toggle(Prefs.DOUBLE_PAUSE), h = h)

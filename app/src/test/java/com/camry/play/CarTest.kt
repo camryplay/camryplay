@@ -245,6 +245,62 @@ class CarTest {
         assertEquals(listOf("track 海边的周末|木吉他合集|"), again)
         cast("sentTitle", "")
         cast("sentArtist", "")
+        cast("sentAlbum", "")
+        cast("pushedTitle", "")
+        cast("pushedArtist", "")
+        cast("pushedAlbum", "")
+
+        // ---- 歌词进场时专辑栏改为歌名；分包空歌手/空专辑先暂缓，完整包来了不闪白
+        Prefs[Prefs.METER_TRACK] = 1
+        Prefs[Prefs.METER_NAME] = 1
+        Prefs[Prefs.METER_LYRICS] = 1
+        MediaController.turn(300)
+        Route.refresh(null)
+        seen()
+        val dummyAuth = object : com.camry.play.carplay.Iap2Session.Auth {
+            override val protocol = 3
+            override fun certificate() = ByteArray(0)
+            override fun sign(challenge: ByteArray) = ByteArray(0)
+        }
+        val dummyIo = object : com.camry.play.carplay.Iap2Session.Io {
+            override fun write(buf: ByteArray, len: Int) {}
+            override fun onStage(stage: Int) {}
+            override fun onTrack(s: com.camry.play.carplay.Iap2Session) {}
+            override fun onRoute(s: com.camry.play.carplay.Iap2Session) {}
+            override fun onClosed(reason: String) {}
+            override fun log(msg: String) {}
+        }
+        val dummyCfg = com.camry.play.carplay.Iap2Session.Config(
+            "Toyota", "Camry", "Toyota", "1", "1", "1", ByteArray(6), "s", "p", 36, "192.168.50.1", 7000, "AA:BB:CC:DD:EE:FF", "aa", true,
+        )
+        val trackSession = com.camry.play.carplay.Iap2Session(dummyCfg, dummyAuth, dummyIo)
+        fun setTrackField(name: String, v: Any) = com.camry.play.carplay.Iap2Session::class.java.getDeclaredField(name).run {
+            isAccessible = true; set(trackSession, v)
+        }
+        fun push(title: String, artist: String, album: String, duration: Long = 258_000L) {
+            setTrackField("title", title); setTrackField("artist", artist); setTrackField("album", album)
+            setTrackField("durationMs", duration); setTrackField("playback", 1)
+            Cast.onTrack(trackSession)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        // 正常曲目：歌名 | 歌手 | 专辑
+        push("富士山下", "陈奕迅", "What's Going On")
+        settle("正常曲目") { seen().contains("track 富士山下|陈奕迅|What's Going On") }
+        // 瞬态空歌手/空专辑分包：暂缓 250ms，100ms 内完整歌词包到达则直接发完整歌词且第三行变为歌名
+        push("谁都只得那双手", "", "")
+        tick(100)
+        assertEquals(emptyList<String>(), seen())
+        push("谁都只得那双手", "富士山下", "陈奕迅")
+        settle("歌词进场专辑变歌名") { seen().contains("track 谁都只得那双手|陈奕迅|富士山下") }
+        // 回到正常曲目（暂停/新歌）：第三行恢复显示专辑
+        push("富士山下", "陈奕迅", "What's Going On")
+        settle("退出歌词恢复专辑") { seen().contains("track 富士山下|陈奕迅|What's Going On") }
+        // 清理测试状态
+        Prefs[Prefs.METER_NAME] = Prefs.METER_NAME.def
+        Prefs[Prefs.METER_LYRICS] = Prefs.METER_LYRICS.def
+        cast("sentTitle", ""); cast("sentArtist", ""); cast("sentAlbum", "")
+        cast("pushedTitle", ""); cast("pushedArtist", ""); cast("pushedAlbum", "")
+        seen()
 
         // ---- 方向盘电话键：没在投屏，按下和松开都还给车机
         settle("按键监听") { KeyManagerController.listener != null }
