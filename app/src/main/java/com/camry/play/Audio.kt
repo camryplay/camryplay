@@ -87,10 +87,14 @@ object Audio {
         route(false)
     }
 
-    /** 界面回到前台。手机正开着音乐那一路才管，见 [Route.back]。 */
+    /** 当前有没有正在接收的音乐音频流。切回音源后判断手机是不是在静默播放用。 */
+    @get:Synchronized
+    val hasMusic: Boolean get() = outs.any { it != null && it.music }
+
+    /** 界面回到前台。这次会话放过音乐（就算手机切去蓝牙后把投屏音乐流关掉了）也要核对音源和焦点，见 [Route.back]。 */
     @Synchronized
     fun back() {
-        for (o in outs) if (o != null && o.music) return Route.back()
+        if (played || outs.any { it != null && it.music }) Route.back()
     }
 
     /** 麦克风归我们了：等着的可以开始录。 */

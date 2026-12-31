@@ -37,6 +37,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 两下上一首隔多久以内算双击。实车日志里有意快按，多数隔 0.2–0.3 秒。 */
     private const val DOUBLE_MS = 400L
 
+    /** 归还主音频后等多久再检查手机是不是仍在静默播放（进度在走但没有开音乐流）。 */
+    private const val SILENT_PLAY_MS = 400L
+
     /** 手机连上投屏后等多久还没建立 iAP2 隧道，就启用蓝牙串口兜底（主要兼容 iOS 18 以下旧系统）。 */
     private const val TUNNEL_FALLBACK_MS = 4_000L
 
@@ -248,12 +251,60 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         send(key)
     }
 
-    /** 从蓝牙音乐回来、蓝牙断开了：叫手机在投屏里接着放。发的是「播放」，已经在放也不会变成暂停。用户又换走了音源就算了。 */
+    // 切源恢复主音频时的防误播状态：跟踪手机是否在放、用户是否刚按过媒体键
+    @Volatile private var phonePlaying = false
+    @Volatile private var userMediaRev = 0
+    @Volatile private var restoreRev = 0
+    private var silentPlay: Runnable? = null
+
+    /** 从蓝牙音乐回来、蓝牙断开了：先归还主音频，再叫手机在投屏里接着放。发的是「播放」，已经在放也不会变成暂停。用户又换走了音源就算了。 */
     fun playOn() {
-        if (Route.ours && air?.mediaKey(Info.KEY_PLAY) == true) Logs.core("从蓝牙音乐回到投屏，叫手机接着放")
+        if (!Route.ours) return
+        val a = air ?: return
+        if (call != Iap2Session.NO_CALL || Route.stockCall || a.mainAudioInterrupted) return
+        a.releaseMainAudio(force = !Audio.hasMusic)
+        if (a.mediaKey(Info.KEY_PLAY)) Logs.core("从蓝牙音乐回到投屏，叫手机接着放")
+    }
+
+    /** 车机切离爱趣听音源：通知手机主音频归车机，避免后台空跑或切回后状态错乱。通话/Siri 中不动。 */
+    fun yieldMainAudio() {
+        val a = air ?: return
+        if (call != Iap2Session.NO_CALL || a.mainAudioInterrupted) return
+        cancelSilentPlay()
+        if (a.takeMainAudio()) Logs.core("音源切离投屏，通知手机暂停主音频")
+    }
+
+    /** 车机切回爱趣听音源：归还主音频给手机；若手机在播但短暂后仍无音乐流，补发一次 PLAY（用户手动暂停过不补）。 */
+    fun restoreMainAudio() {
+        val a = air ?: return
+        if (call != Iap2Session.NO_CALL || Route.stockCall || a.mainAudioInterrupted) return
+        val rev = ++restoreRev
+        val uRev = userMediaRev
+        val released = a.releaseMainAudio(force = !Audio.hasMusic)
+        if (released) Logs.core("音源回到投屏，归还手机主音频")
+        val check = Runnable {
+            if (restoreRev != rev || userMediaRev != uRev) return@Runnable
+            if (!Route.ours || !phonePlaying || Audio.hasMusic) return@Runnable
+            if (call != Iap2Session.NO_CALL || Route.stockCall || a.mainAudioInterrupted) return@Runnable
+            if (a.mediaKey(Info.KEY_PLAY)) Logs.core("归还主音频后手机仍在静默播放，补发播放键唤醒音频流")
+        }
+        main.post {
+            silentPlay?.let(main::removeCallbacks)
+            silentPlay = check
+            main.postDelayed(check, SILENT_PLAY_MS)
+        }
+    }
+
+    private fun cancelSilentPlay() {
+        restoreRev++
+        main.post {
+            silentPlay?.let(main::removeCallbacks)
+            silentPlay = null
+        }
     }
 
     private fun send(key: Int) {
+        userMediaRev++
         val sent = Prefs.on(Prefs.WHEEL) &&
             air?.mediaKey(if (key == 0) Info.KEY_PREVIOUS else if (key == 1) Info.KEY_NEXT else Info.KEY_PLAY_PAUSE) == true
         val name = if (key == 0) "上一首" else if (key == 1) "下一首" else "播放暂停"
@@ -338,7 +389,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             tunnelReady = false
             releasePending = false
             firstShown = false
+            phonePlaying = false
         }
+        cancelSilentPlay()
         main.post {
             val now = SystemClock.uptimeMillis()
             // 正常是蓝牙那一头先开始计时；没有的话从这里算起
@@ -407,7 +460,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             tunnelReady = false
             releasePending = false
             firstShown = false
+            phonePlaying = false
         }
+        cancelSilentPlay()
         h?.post {
             tunnel?.close()
             tunnel = null
@@ -512,6 +567,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         val duration = s.durationMs
         val elapsed = s.elapsedMs
         val playing = s.playback == 1
+        phonePlaying = playing
         main.post {
             // 歌词一句句换的时候这两项不变，不会刷屏
             if (artist != Car.artist || album != Car.album) Logs.v { "手机报曲目：$title / $artist / $album，$duration 毫秒" }

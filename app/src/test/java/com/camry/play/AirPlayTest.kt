@@ -540,6 +540,80 @@ class AirPlayTest {
             assertTrue(air.siri(true)); assertTrue(air.siri(false))
             for (n in 2L..3L) command().second.let { assertEquals("requestSiri", it["type"]); assertEquals(n, (it["params"] as Map<*, *>)["siriAction"]) }
 
+            // 主音频借出/归还（changeModes）及通话/Siri 中断保护（modesChanged）
+            assertFalse(air.mainAudioInterrupted)
+            assertFalse(air.releaseMainAudio(false))
+            c.ask(
+                "POST /command RTSP/1.0\r\nCSeq: 61",
+                plist(mapOf("type" to "modesChanged", "params" to mapOf("resources" to listOf(mapOf("resourceID" to 2, "entity" to 2))))),
+            )
+            assertTrue(car.next().startsWith("command modesChanged"))
+            assertTrue(air.releaseMainAudio(false))
+            assertEquals(
+                mapOf("type" to "changeModes", "params" to mapOf("resources" to listOf(mapOf("resourceID" to 2L, "transferType" to 2L)))),
+                command().second,
+            )
+            assertFalse("1 秒内防重发 Untake", air.releaseMainAudio(force = true))
+
+            assertTrue(air.takeMainAudio())
+            assertEquals(
+                mapOf(
+                    "type" to "changeModes",
+                    "params" to mapOf(
+                        "resources" to listOf(
+                            mapOf(
+                                "resourceID" to 2L,
+                                "transferType" to 1L,
+                                "transferPriority" to 500L,
+                                "takeConstraint" to 1000L,
+                                "borrowConstraint" to 100L,
+                            ),
+                        ),
+                    ),
+                ),
+                command().second,
+            )
+            assertFalse("已借出时不重复 Take", air.takeMainAudio())
+
+            // 通话或 Siri 激活期间不动主音频
+            c.ask(
+                "POST /command RTSP/1.0\r\nCSeq: 62",
+                plist(mapOf("type" to "modesChanged", "params" to mapOf("appStates" to listOf(mapOf("appStateID" to 2, "entity" to 1))))),
+            )
+            assertTrue(car.next().startsWith("command modesChanged"))
+            assertTrue(air.mainAudioInterrupted)
+            assertFalse(air.releaseMainAudio(force = true))
+
+            c.ask(
+                "POST /command RTSP/1.0\r\nCSeq: 63",
+                plist(
+                    mapOf(
+                        "type" to "modesChanged",
+                        "params" to mapOf(
+                            "appStates" to listOf(
+                                mapOf("appStateID" to 2, "entity" to 0),
+                                mapOf("appStateID" to 1, "speechMode" to 1),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            assertTrue(car.next().startsWith("command modesChanged"))
+            assertTrue(air.mainAudioInterrupted)
+            assertFalse(air.releaseMainAudio(force = true))
+
+            c.ask(
+                "POST /command RTSP/1.0\r\nCSeq: 64",
+                plist(mapOf("type" to "modesChanged", "params" to mapOf("appStates" to listOf(mapOf("appStateID" to 1, "speechMode" to 0))))),
+            )
+            assertTrue(car.next().startsWith("command modesChanged"))
+            assertFalse(air.mainAudioInterrupted)
+            assertTrue(air.releaseMainAudio(false))
+            assertEquals(
+                mapOf("type" to "changeModes", "params" to mapOf("resources" to listOf(mapOf("resourceID" to 2L, "transferType" to 2L)))),
+                command().second,
+            )
+
             // 手机在事件通道上发请求：回 200
             e.send("POST /hello RTSP/1.0\r\nCSeq: 44")
             assertEquals("RTSP/1.0 200 OK\r\nCSeq: 44\r\nContent-Length: 0", e.read()!!.first)

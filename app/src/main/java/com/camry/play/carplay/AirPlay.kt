@@ -193,6 +193,15 @@ class AirPlay(
         return true
     }
 
+    /** 手机当前是否处于电话或 Siri 语音中断。 */
+    val mainAudioInterrupted: Boolean get() = session?.interrupted == true
+
+    /** 车机切到其他音源时通知手机：主音频归车机，但电话和 Siri 仍可借用。 */
+    fun takeMainAudio(): Boolean = session?.takeMainAudio() ?: false
+
+    /** 切回 CarPlay 音源时归还主音频给手机，让手机恢复音乐流。 */
+    fun releaseMainAudio(force: Boolean = false): Boolean = session?.releaseMainAudio(force) ?: false
+
     /** 让手机重发一个关键帧（解码卡住时）。 */
     fun forceKeyFrame() {
         session?.command("forceKeyFrame", null)
@@ -231,6 +240,16 @@ class AirPlay(
         /** 发给手机的命令都从这里排队出去；会话建立就备好，免得事件通道连上前的隧道 iAP2 握手包被丢掉。 */
         private val outbox = Outbox()
         private var cseq = 0
+
+        // 主音频（resourceID=2）和通话/语音状态，跟着手机的 modesChanged 与我们的 Take/Untake 走
+        private val modeLock = Any()
+        @Volatile private var audioTaken = false
+        @Volatile private var audioOwner = 0
+        @Volatile private var callActive = false
+        @Volatile private var speechActive = false
+        private var lastUntakeAt = 0L
+
+        val interrupted: Boolean get() = callActive || speechActive
 
         // 触摸命令整条预先拼好，每次只改 CSeq 和 12 字节报告
         private val touchHead = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ".toByteArray(Charsets.US_ASCII)
@@ -385,7 +404,9 @@ class AirPlay(
                     ok()
                     val p = (if (body.isEmpty()) null else Plist.decode(body)) as? Map<*, *>
                     val type = p?.get("type") as? String
-                    if (type != null) host.onCommand(type, p["params"] as? Map<*, *>)
+                    val params = p?.get("params") as? Map<*, *>
+                    if (type == "modesChanged" && params != null) onModesChanged(params)
+                    if (type != null) host.onCommand(type, params)
                 }
                 method == "TEARDOWN" -> {
                     ok()
@@ -513,6 +534,66 @@ class AirPlay(
             } finally {
                 f.closeRead()
             }
+        }
+
+        private fun onModesChanged(params: Map<*, *>) {
+            synchronized(modeLock) {
+                val states = params["appStates"] as? List<*>
+                if (states != null) for (x in states) {
+                    val m = x as? Map<*, *> ?: continue
+                    val id = (m["appStateID"] as? Number)?.toInt() ?: continue
+                    when (id) {
+                        2 -> (m["entity"] as? Number)?.toInt()?.let { callActive = it != 0 }
+                        1 -> (m["speechMode"] as? Number)?.toInt()?.let { speechActive = it > 0 }
+                    }
+                }
+                val resources = params["resources"] as? List<*>
+                if (resources != null) for (x in resources) {
+                    val m = x as? Map<*, *> ?: continue
+                    if ((m["resourceID"] as? Number)?.toInt() == 2) {
+                        (m["entity"] as? Number)?.toInt()?.let { audioOwner = it }
+                    }
+                }
+            }
+        }
+
+        fun takeMainAudio(): Boolean {
+            synchronized(modeLock) {
+                if (ended || callActive || speechActive || audioTaken) return false
+                audioTaken = true
+                lastUntakeAt = 0L
+            }
+            command(
+                "changeModes",
+                mapOf(
+                    "resources" to listOf(
+                        linkedMapOf<String, Any?>(
+                            "resourceID" to 2,
+                            "transferType" to 1,
+                            "transferPriority" to 500,
+                            "takeConstraint" to 1000,
+                            "borrowConstraint" to 100,
+                        ),
+                    ),
+                ),
+            )
+            return true
+        }
+
+        fun releaseMainAudio(force: Boolean): Boolean {
+            synchronized(modeLock) {
+                if (ended || callActive || speechActive) return false
+                if (!force && !audioTaken && audioOwner != 2) return false
+                val now = System.nanoTime()
+                if (lastUntakeAt != 0L && now - lastUntakeAt < 1_000_000_000L) return false
+                audioTaken = false
+                lastUntakeAt = now
+            }
+            command(
+                "changeModes",
+                mapOf("resources" to listOf(linkedMapOf<String, Any?>("resourceID" to 2, "transferType" to 2))),
+            )
+            return true
         }
 
         fun command(type: String, params: Map<String, Any?>?) {

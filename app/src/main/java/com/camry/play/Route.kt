@@ -20,6 +20,10 @@ object Route {
 
     /** 切音源、要麦克风以后，隔这么久再核对一次：车机换音源时会把麦克风的归属重置，比通知晚。 */
     private const val SETTLE = 300L
+    /** 切离爱趣听后等这么久再通知手机让出主音频：换音源中间会短暂经过 0。 */
+    private const val YIELD_MS = 350L
+    /** 切回爱趣听后多段确认音乐焦点：先锋底层音源仲裁可能比通知晚几百毫秒。 */
+    private val CONFIRM_MS = longArrayOf(700L, 1800L)
 
     private var manager: AudioManager? = null
     private var me = ""
@@ -38,9 +42,14 @@ object Route {
     private var switching = false       // 切音源的命令发了，还没换好
     @Volatile private var source = -1
     private var blue = false            // 刚才在原厂蓝牙音乐，还没换到别的音源
+    private var seq = 0L                // 每次音源变化或回到前台递增，淘汰过期延迟任务
 
     /** 从蓝牙音乐回到爱趣听、投屏放过音乐时叫一次。测试里换成假的。 */
     internal var returned: () -> Unit = Bluetooth::back
+    /** 音源切到别处、稳定离开爱趣听时通知手机让出主音频。测试里换成假的。 */
+    internal var yieldAudio: () -> Unit = Cast::yieldMainAudio
+    /** 切回爱趣听音源时通知手机归还主音频并按需唤醒音乐流。测试里换成假的。 */
+    internal var restoreAudio: () -> Unit = Cast::restoreMainAudio
 
     /** 车机的音源在它自己的蓝牙电话上（206 是来电，208 是通话）：这个电话归原厂管。哪个线程都能读。 */
     val stockCall: Boolean get() = source.let { it == 206 || it == 208 }
@@ -87,6 +96,7 @@ object Route {
     fun back() {
         Car.onSource { p ->
             if (!music) return@onSource
+            val already = source == Pioneer.MEDIA_SOURCE
             if (p != null) safely {
                 if (p.source() == Pioneer.BLUETOOTH_SOURCE) {
                     Logs.core("从蓝牙音乐回到投屏，把音源切回来")
@@ -95,6 +105,11 @@ object Route {
                 }
             }
             apply(p)
+            // 已经在爱趣听音源时也补一次焦点确认和主音频归还，避免切回后静默无声
+            if (already && source == Pioneer.MEDIA_SOURCE) {
+                confirmFocus(++seq)
+                restoreAudio()
+            }
         }
         check()
     }
@@ -116,15 +131,25 @@ object Route {
 
     /** 把「有什么」调成「要什么」。已经一致的不动，所以多调几次没关系。 */
     private fun apply(p: Pioneer?) = safely {
+        val prev = source
         val now = p?.source() ?: Pioneer.MEDIA_SOURCE     // 类库用不了：不知道音源，只管要焦点
-        if (now != source) {
+        if (now != prev) {
             source = now
+            val gen = ++seq
             Logs.v { "车机音源 $now" }
             // 换音源时会先经过 0（关），不算换到了别处
             if (now == Pioneer.BLUETOOTH_SOURCE) blue = true
             else if (now > 0) {
                 if (blue && music && now == Pioneer.MEDIA_SOURCE) returned()
                 blue = false
+            }
+            if (now == Pioneer.MEDIA_SOURCE) {
+                if (music) {
+                    confirmFocus(gen)
+                    if (prev >= 0 && prev != Pioneer.MEDIA_SOURCE) restoreAudio()
+                }
+            } else if (now > 0 && music) {
+                scheduleYield(gen)
             }
         }
         if (now != Pioneer.MEDIA_SOURCE) musicOn = false  // 音源换走，焦点也就没了
@@ -153,6 +178,20 @@ object Route {
         } else if (!mic && micOn) {
             micOn = false
             p?.giveMic(me)
+        }
+    }
+
+    private fun scheduleYield(gen: Long) = Car.onSource(YIELD_MS) { p ->
+        val cur = p?.source() ?: return@onSource
+        if (seq == gen && music && cur > 0 && cur != Pioneer.MEDIA_SOURCE) yieldAudio()
+    }
+
+    private fun confirmFocus(gen: Long) {
+        for (delay in CONFIRM_MS) Car.onSource(delay) { p ->
+            val cur = p?.source() ?: Pioneer.MEDIA_SOURCE
+            if (seq == gen && music && cur == Pioneer.MEDIA_SOURCE) {
+                musicOn = focus("音乐确认", onMusic, MEDIA, AudioManager.AUDIOFOCUS_GAIN)
+            }
         }
     }
 
