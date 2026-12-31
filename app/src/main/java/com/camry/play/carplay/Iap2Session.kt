@@ -95,9 +95,13 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
     // 报给手机的两张清单：我们会发的消息、手机可以发来的消息。手机不认的会被它点名，去掉重报一次。
     private val sends = intArrayOf(0xAA01, 0xAA03, 0x5000, 0x5002, 0x5200, 0x5203, 0xAE00, 0xAE02, 0x4157, 0x4159, 0x4154, 0x4156, 0x4301, 0x5703)
     private var sendCount = sends.size
-    private val receives = intArrayOf(0xAA00, 0xAA02, 0xAA04, 0xAA05, 0xEA00, 0xEA01, 0x5001, 0x5201, 0x5202, 0x5204, 0xAE01, 0x4158, 0x4155, 0x4300, 0x4E0D, 0x4E0E, 0x5702)
+    private val receives = intArrayOf(0xAA00, 0xAA02, 0xAA04, 0xAA05, 0xEA00, 0xEA01, 0x5001, 0x5201, 0x5202, 0xAE01, 0x4158, 0x4155, 0x4300, 0x4E0D, 0x4E0E, 0x5702)
     private var receiveCount = receives.size
+    private var withRoute = true
     private var retried = false
+    private var authenticated = false
+    private var wantSubscribe = cfg.tunnel
+    private var subscribed = false
 
     init {
         // 有线不用热点：换掉给热点信息的那条，改报供电；手机那几条和热点有关的也不要
@@ -190,6 +194,13 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         if (!closed && open && startSends > 0) send(startSession())
     }
 
+    /** 蓝牙通道当作旧系统兜底时补订曲目、导航和电话。已经订过的不重复发。 */
+    fun subscribe(now: Long) {
+        this.now = now
+        wantSubscribe = true
+        if (!closed && authenticated && !subscribed) subscribeNow()
+    }
+
     fun close() {
         closed = true
         link.close()
@@ -255,10 +266,11 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             }
             0xAA04 -> fail("手机不认鉴权芯片的签名")
             0xAA05 -> {
+                authenticated = true
                 io.onStage(AUTHENTICATED)
                 if (cfg.usb >= 0) send(w.begin(0xAE03).u16(0, USB_MA).u8(1, 1).finish())
-                // 蓝牙串口投屏时还留着，在那边也订的话，手机每秒要多发一份没人用的导航
-                if (cfg.tunnel) subscribe()
+                // 隧道里直接订阅；蓝牙串口只在走兜底（[subscribe]）时再订，免得手机多发一份导航
+                if (wantSubscribe && !subscribed) subscribeNow()
             }
             0x5702 -> sendWifi()
             0x4E0E -> sendWifi()                   // 手机报了它的传输标识之后要再发一次
@@ -289,18 +301,23 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
             // 无线 CarPlay：告诉手机要连的热点名
             w.group(24).u16(0, 1).str(1, cfg.ssid).flag(2).u16(3, 1).flag(4).flag(5).end()
         }
-        // 导航显示：路名最长 64，最多存 8 个动作；后两项是车道信息
-        w.group(30).u16(0, ROUTE_DISPLAY).str(1, "RouteGuidance").u16(2, 64).u16(4, 64).u16(6, 8).u16(7, 64).u16(8, 8).end()
+        // 导航显示：路名最长 64，最多存 8 个动作。不报车道扩展字段，兼容旧版 iOS
+        if (withRoute) w.group(30).u16(0, ROUTE_DISPLAY).str(1, "RouteGuidance").u16(2, 64).u16(4, 64).u16(6, 8).end()
         return w.finish()
     }
 
-    /** 手机不接受识别信息。只是清单里有它不认的消息时，去掉重报一次；别的情况没法继续。 */
+    /** 手机不接受识别信息。清单里有它不认的消息、或者不认导航组件时，去掉重报一次；别的情况没法继续。 */
     private fun rejected() {
         val what = StringBuilder()
         var fatal = retried
         var removed = 0
         while (r.next()) {
             what.append(' ').append(r.id)
+            if (r.id == 30 && withRoute) {
+                withRoute = false
+                removed++
+                continue
+            }
             if (r.id != 6 && r.id != 7) {
                 fatal = true
                 continue
@@ -333,11 +350,12 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         return n
     }
 
-    private fun subscribe() {
+    private fun subscribeNow() {
+        subscribed = true
         // 曲目：歌名、时长、专辑、歌手；播放状态、进度
         send(w.begin(0x5000).group(0).flag(1).flag(4).flag(6).flag(12).end().group(1).flag(0).flag(1).end().finish())
         // 导航
-        send(w.begin(0x5200).u16(0, ROUTE_DISPLAY).flag(1).flag(2).finish())
+        if (withRoute) send(w.begin(0x5200).u16(0, ROUTE_DISPLAY).flag(1).flag(2).finish())
         // 电话
         send(w.begin(0x4154).flag(0).flag(1).flag(2).flag(3).flag(4).flag(11).finish())
     }
@@ -356,7 +374,7 @@ class Iap2Session(private val cfg: Config, private val auth: Auth, private val i
         io.onStage(STARTED)
         // 有线时手机不开投屏隧道，曲目、导航、电话只能在这条上订。放在投屏入口后面，不耽误连接
         if (cfg.usb >= 0) {
-            subscribe()
+            subscribeNow()
             // 有没有真的充进去：外接电源、充电状态、电量
             send(w.begin(0xAE00).flag(4).flag(5).flag(6).finish())
         }

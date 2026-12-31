@@ -37,6 +37,15 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 两下上一首隔多久以内算双击。实车日志里有意快按，多数隔 0.2–0.3 秒。 */
     private const val DOUBLE_MS = 400L
 
+    /** 切歌或歌词切换时，如果先到了空歌手/空专辑的半成品包，稍微等一下完整包再发给仪表。 */
+    private const val BLANK_HOLD_MS = 250L
+
+    /** 归还主音频后等多久再检查手机是不是仍在静默播放（进度在走但没有开音乐流）。 */
+    private const val SILENT_PLAY_MS = 400L
+
+    /** 手机连上投屏后等多久还没建立 iAP2 隧道，就启用蓝牙串口兜底（主要兼容 iOS 18 以下旧系统）。 */
+    private const val TUNNEL_FALLBACK_MS = 4_000L
+
     /** 界面大小三档（小、中、大）报给手机的屏幕物理宽度，毫米。报得越小，手机把界面画得越大。 */
     private val WIDTH_MM = intArrayOf(300, 250, 200)
 
@@ -74,6 +83,15 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     /** 正在投屏，或者正要出画面。 */
     val live get() = iap != null
     private var tunnel: Iap2Session? = null
+    @Volatile
+    private var tunnelReady = false
+    @Volatile
+    private var releasePending = false
+    @Volatile
+    private var firstShown = false
+    private val fallback = Runnable {
+        if (iap != null && !tunnelReady && !Wired.running) Bluetooth.fallback()
+    }
     private val tick = Runnable {
         tunnel?.tick(SystemClock.uptimeMillis())
         arm()
@@ -96,10 +114,14 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         }
     }
 
-    // 上一次发给仪表的曲目，只在主线程用
+    // 上一次应发给仪表的曲目，和最近一次实际推给仪表的曲目，只在主线程用
     private var sentTitle = ""
     private var sentArtist = ""
     private var sentAlbum = ""
+    private var pushedTitle = ""
+    private var pushedArtist = ""
+    private var pushedAlbum = ""
+    private val pushBlank = Runnable { pushTrack(force = false) }
     private val lyrics = Lyrics()
     private var singing = false
     private var astray = false
@@ -236,12 +258,60 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         send(key)
     }
 
-    /** 从蓝牙音乐回来、蓝牙断开了：叫手机在投屏里接着放。发的是「播放」，已经在放也不会变成暂停。用户又换走了音源就算了。 */
+    // 切源恢复主音频时的防误播状态：跟踪手机是否在放、用户是否刚按过媒体键
+    @Volatile private var phonePlaying = false
+    @Volatile private var userMediaRev = 0
+    @Volatile private var restoreRev = 0
+    private var silentPlay: Runnable? = null
+
+    /** 从蓝牙音乐回来、蓝牙断开了：先归还主音频，再叫手机在投屏里接着放。发的是「播放」，已经在放也不会变成暂停。用户又换走了音源就算了。 */
     fun playOn() {
-        if (Route.ours && air?.mediaKey(Info.KEY_PLAY) == true) Logs.core("从蓝牙音乐回到投屏，叫手机接着放")
+        if (!Route.ours) return
+        val a = air ?: return
+        if (call != Iap2Session.NO_CALL || Route.stockCall || a.mainAudioInterrupted) return
+        a.releaseMainAudio(force = !Audio.hasMusic)
+        if (a.mediaKey(Info.KEY_PLAY)) Logs.core("从蓝牙音乐回到投屏，叫手机接着放")
+    }
+
+    /** 车机切离爱趣听音源：通知手机主音频归车机，避免后台空跑或切回后状态错乱。通话/Siri 中不动。 */
+    fun yieldMainAudio() {
+        val a = air ?: return
+        if (call != Iap2Session.NO_CALL || a.mainAudioInterrupted) return
+        cancelSilentPlay()
+        if (a.takeMainAudio()) Logs.core("音源切离投屏，通知手机暂停主音频")
+    }
+
+    /** 车机切回爱趣听音源：归还主音频给手机；若手机在播但短暂后仍无音乐流，补发一次 PLAY（用户手动暂停过不补）。 */
+    fun restoreMainAudio() {
+        val a = air ?: return
+        if (call != Iap2Session.NO_CALL || Route.stockCall || a.mainAudioInterrupted) return
+        val rev = ++restoreRev
+        val uRev = userMediaRev
+        val released = a.releaseMainAudio(force = !Audio.hasMusic)
+        if (released) Logs.core("音源回到投屏，归还手机主音频")
+        val check = Runnable {
+            if (restoreRev != rev || userMediaRev != uRev) return@Runnable
+            if (!Route.ours || !phonePlaying || Audio.hasMusic) return@Runnable
+            if (call != Iap2Session.NO_CALL || Route.stockCall || a.mainAudioInterrupted) return@Runnable
+            if (a.mediaKey(Info.KEY_PLAY)) Logs.core("归还主音频后手机仍在静默播放，补发播放键唤醒音频流")
+        }
+        main.post {
+            silentPlay?.let(main::removeCallbacks)
+            silentPlay = check
+            main.postDelayed(check, SILENT_PLAY_MS)
+        }
+    }
+
+    private fun cancelSilentPlay() {
+        restoreRev++
+        main.post {
+            silentPlay?.let(main::removeCallbacks)
+            silentPlay = null
+        }
     }
 
     private fun send(key: Int) {
+        userMediaRev++
         val sent = Prefs.on(Prefs.WHEEL) &&
             air?.mediaKey(if (key == 0) Info.KEY_PREVIOUS else if (key == 1) Info.KEY_NEXT else Info.KEY_PLAY_PAUSE) == true
         val name = if (key == 0) "上一首" else if (key == 1) "下一首" else "播放暂停"
@@ -323,16 +393,26 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         synchronized(this) {
             iapThread = t
             iap = Handler(t.looper).also { guide = Guide(it) }
+            tunnelReady = false
+            releasePending = false
+            firstShown = false
+            phonePlaying = false
         }
+        cancelSilentPlay()
         main.post {
             val now = SystemClock.uptimeMillis()
             // 正常是蓝牙那一头先开始计时；没有的话从这里算起
             if (Session.state != Session.CONNECTING) Session.begin("iPhone", now, Wired.running)
             Session.reach(2, now)
             Logs.core("手机 $phone 连上了投屏")
+            main.removeCallbacks(fallback)
+            main.removeCallbacks(pushBlank)
             sentTitle = ""
             sentArtist = ""
             sentAlbum = ""
+            pushedTitle = ""
+            pushedArtist = ""
+            pushedAlbum = ""
             lyrics.join()
             astray = false
             // 曲目可能比这一步先到：改好以后再发一遍，仪表才会重画
@@ -347,8 +427,15 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         when (type) {
             "requestUI" -> main.post { onLeave?.run() }
             "disableBluetooth" -> {
-                Logs.core("手机要求放开蓝牙，改用投屏隧道")
-                Bluetooth.release()
+                if (tunnelReady || Wired.running) {
+                    Logs.core("手机要求放开蓝牙，改用投屏隧道")
+                    Bluetooth.release()
+                } else {
+                    // 旧版 iOS 可能不开或晚开 type-130 隧道：等隧道鉴权通过再放开蓝牙，超时则走蓝牙兜底
+                    Logs.core("手机要求放开蓝牙，等投屏隧道就绪后再释放")
+                    releasePending = true
+                    armFallback()
+                }
             }
             else -> Logs.v { "手机命令 $type" }     // duckAudio、unduckAudio 也到这里：播报时压不压音乐由车机管
         }
@@ -381,7 +468,12 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             guide = null
             iapThread = null
             iap = null
+            tunnelReady = false
+            releasePending = false
+            firstShown = false
+            phonePlaying = false
         }
+        cancelSilentPlay()
         h?.post {
             tunnel?.close()
             tunnel = null
@@ -394,11 +486,16 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         main.post {
             Logs.core("投屏结束：$reason")
             main.removeCallbacks(darken)
+            main.removeCallbacks(fallback)
+            main.removeCallbacks(pushBlank)
             // 仪表上我们写过的曲目清掉；没写过就不碰，免得抹掉车机自己的
             val wrote = sentTitle.isNotEmpty() && Prefs.on(Prefs.METER_TRACK)
             sentTitle = ""
             sentArtist = ""
             sentAlbum = ""
+            pushedTitle = ""
+            pushedArtist = ""
+            pushedAlbum = ""
             // 先把名字和图标改回去再清，仪表才会用原来的重画。这中间又连上、已经有新曲目的话就不清了
             Meter.cast(false) { if (sentTitle.isNotEmpty()) trackAgain() else if (wrote) Car.sendTrack("", "", "", null) }
             if (Session.state == Session.CONNECTING) {
@@ -445,10 +542,37 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     override fun onStage(stage: Int) {
         when (stage) {
-            Iap2Session.AUTHENTICATED -> Logs.core("隧道里的 iAP2 鉴权通过")
+            Iap2Session.AUTHENTICATED -> {
+                tunnelReady = true
+                main.removeCallbacks(fallback)
+                Logs.core("隧道里的 iAP2 鉴权通过")
+                if (releasePending) {
+                    releasePending = false
+                    Bluetooth.release()
+                }
+                if (firstShown) Bluetooth.part()
+            }
             Iap2Session.STARTED -> Logs.v { "隧道里的 iAP2 已下发投屏入口" }
             else -> Logs.v { "隧道里的 iAP2 链路建立" }
         }
+    }
+
+    private fun armFallback() {
+        main.removeCallbacks(fallback)
+        if (!tunnelReady && !Wired.running) main.postDelayed(fallback, TUNNEL_FALLBACK_MS)
+    }
+
+    /** 蓝牙通道作为旧版 iOS 兜底收到的曲目、导航、电话；一旦隧道就绪或正在走有线就忽略。 */
+    internal fun onFallbackTrack(s: Iap2Session) {
+        if (!tunnelReady && !Wired.running && iap != null) onTrack(s)
+    }
+
+    internal fun onFallbackRoute(s: Iap2Session) {
+        if (!tunnelReady && !Wired.running && iap != null) onRoute(s)
+    }
+
+    internal fun onFallbackCall(s: Iap2Session) {
+        if (!tunnelReady && !Wired.running && iap != null) onCall(s)
     }
 
     override fun onTrack(s: Iap2Session) {
@@ -458,6 +582,7 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
         val duration = s.durationMs
         val elapsed = s.elapsedMs
         val playing = s.playback == 1
+        phonePlaying = playing
         main.post {
             // 歌词一句句换的时候这两项不变，不会刷屏
             if (artist != Car.artist || album != Car.album) Logs.v { "手机报曲目：$title / $artist / $album，$duration 毫秒" }
@@ -476,20 +601,34 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
             // 刚连上还分不清哪项是歌手：先不发，免得仪表上错位
             if (!lyrics.sure) return@post
             // 歌名里是歌词：换回真正的歌名、歌手、专辑。开着「仪表歌词」就第一行留着歌词，
-            // 没有专辑时第三行放歌名；仪表没开第三行就照手机给的（歌词、歌名），不然看不到歌名。歌词和声音对不上的这首不放歌词
+            // 有第三行时把专辑栏换成歌名，这样能同时看到歌词、歌手和歌名；没开第三行就照手机给的（歌词、歌名）。歌词和声音对不上的这首不放歌词
             val words = sings && !lyrics.lost && Prefs.on(Prefs.METER_LYRICS)
             val raw = !sings || words && !Prefs.on(Prefs.METER_NAME)
             val first = if (raw || words) title else lyrics.song
             val second = if (raw) artist else lyrics.artist
-            val third = if (raw) album else if (words) lyrics.album.ifEmpty { lyrics.song } else lyrics.album
-            // 播放进度每秒都会来一次，只有内容变了才发给仪表
-            if (first == sentTitle && second == sentArtist && third == sentAlbum) return@post
+            val third = if (raw) album else if (words) lyrics.song.ifEmpty { lyrics.album } else lyrics.album
             sentTitle = first
             sentArtist = second
             sentAlbum = third
-            // 调试页在轮播图标时，歌名那行写着编号，先不盖掉
-            if (first.isNotEmpty() && Prefs.on(Prefs.METER_TRACK) && Meter.trial < 0) Car.sendTrack(first, second, third, null)
+            // 切歌分包时歌手、专辑偶尔晚一包到：先等一小会儿，完整包到了直接发完整内容，免得仪表闪白或丢行
+            main.removeCallbacks(pushBlank)
+            if (first.isNotEmpty() && second.isEmpty() && third.isEmpty() && pushedTitle.isNotEmpty()) {
+                main.postDelayed(pushBlank, BLANK_HOLD_MS)
+                return@post
+            }
+            pushTrack(force = false)
         }
+    }
+
+    /** 把当前应显示的曲目推给仪表。当前音源不是爱趣听时先记着不推，切回来再推（[trackAgain]）。只在主线程调。 */
+    private fun pushTrack(force: Boolean) {
+        if (sentTitle.isEmpty() || !Prefs.on(Prefs.METER_TRACK) || Meter.trial >= 0) return
+        if (Car.sourceState[0] == '+' && !Route.ours) return
+        if (!force && sentTitle == pushedTitle && sentArtist == pushedArtist && sentAlbum == pushedAlbum) return
+        pushedTitle = sentTitle
+        pushedArtist = sentArtist
+        pushedAlbum = sentAlbum
+        Car.sendTrack(sentTitle, sentArtist, sentAlbum, null)
     }
 
     /** 去掉看不见的排版字符：有的音乐软件在几个歌手中间夹着零宽空格，仪表的字库里没有。 */
@@ -497,10 +636,14 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
 
     private fun hidden(c: Char) = Character.getType(c) == Character.FORMAT.toInt()
 
-    /** 仪表来要曲目：把写过的再发一遍。没写过就不碰。只在主线程调。 */
+    /** 仪表来要曲目、或者切回爱趣听音源：把写过的再发一遍。没写过就不碰。只在主线程调。 */
     fun trackAgain() {
         if (sentTitle.isEmpty() || !Prefs.on(Prefs.METER_TRACK)) return
+        main.removeCallbacks(pushBlank)
         Logs.v { "仪表曲目补发：$sentTitle" }
+        pushedTitle = sentTitle
+        pushedArtist = sentArtist
+        pushedAlbum = sentAlbum
         Car.sendTrack(sentTitle, sentArtist, sentAlbum, null)
     }
 
@@ -537,8 +680,9 @@ object Cast : AirPlay.Host, Iap2Session.Io, PairStore, Video.Host {
     }
 
     override fun onFirstFrame(shown: Boolean) {
-        // 等出了画面才断开蓝牙电话：断开那一下蓝牙很忙，早做的话画面要晚半秒（实测）
-        Bluetooth.part()
+        firstShown = true
+        // 等出了画面、且投屏 iAP2 隧道已经通了（或有线直连）再断开蓝牙电话：旧版 iOS 没建隧道时需要留着蓝牙收曲目和导航
+        if (tunnelReady || Wired.running) Bluetooth.part() else armFallback()
         main.post {
             val now = SystemClock.uptimeMillis()
             if (Session.state == Session.CONNECTING) {

@@ -193,6 +193,15 @@ class AirPlay(
         return true
     }
 
+    /** 手机当前是否处于电话或 Siri 语音中断。 */
+    val mainAudioInterrupted: Boolean get() = session?.interrupted == true
+
+    /** 车机切到其他音源时通知手机：主音频归车机，但电话和 Siri 仍可借用。 */
+    fun takeMainAudio(): Boolean = session?.takeMainAudio() ?: false
+
+    /** 切回 CarPlay 音源时归还主音频给手机，让手机恢复音乐流。 */
+    fun releaseMainAudio(force: Boolean = false): Boolean = session?.releaseMainAudio(force) ?: false
+
     /** 让手机重发一个关键帧（解码卡住时）。 */
     fun forceKeyFrame() {
         session?.command("forceKeyFrame", null)
@@ -228,10 +237,19 @@ class AirPlay(
         @Volatile
         private var eventFrames: Frames? = null
 
-        /** 事件通道连上以后才收东西；所有发给手机的命令都从这里排队出去。 */
-        @Volatile
-        private var outbox: Outbox? = null
+        /** 发给手机的命令都从这里排队出去；会话建立就备好，免得事件通道连上前的隧道 iAP2 握手包被丢掉。 */
+        private val outbox = Outbox()
         private var cseq = 0
+
+        // 主音频（resourceID=2）和通话/语音状态，跟着手机的 modesChanged 与我们的 Take/Untake 走
+        private val modeLock = Any()
+        @Volatile private var audioTaken = false
+        @Volatile private var audioOwner = 0
+        @Volatile private var callActive = false
+        @Volatile private var speechActive = false
+        private var lastUntakeAt = 0L
+
+        val interrupted: Boolean get() = callActive || speechActive
 
         // 触摸命令整条预先拼好，每次只改 CSeq 和 12 字节报告
         private val touchHead = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ".toByteArray(Charsets.US_ASCII)
@@ -272,7 +290,7 @@ class AirPlay(
                 closers.clear()
             }
             synchronized(audio) { for (a in audio) a?.close() }
-            outbox?.close()
+            outbox.close()
             frames?.closeWrite()
             eventFrames?.closeWrite()
             if (shared != null) host.onSessionEnd(reason)
@@ -386,7 +404,9 @@ class AirPlay(
                     ok()
                     val p = (if (body.isEmpty()) null else Plist.decode(body)) as? Map<*, *>
                     val type = p?.get("type") as? String
-                    if (type != null) host.onCommand(type, p["params"] as? Map<*, *>)
+                    val params = p?.get("params") as? Map<*, *>
+                    if (type == "modesChanged" && params != null) onModesChanged(params)
+                    if (type != null) host.onCommand(type, params)
                 }
                 method == "TEARDOWN" -> {
                     ok()
@@ -484,15 +504,16 @@ class AirPlay(
             // 这条通道上密钥的名字是从车机这头看的
             val f = Frames(shared!!, "Events-Salt", "Events-Read-Encryption-Key", "Events-Write-Encryption-Key")
             val o = c.getOutputStream()
-            val box = Outbox()
             eventFrames = f
-            outbox = box
             if (ended) {
                 f.closeWrite()
-                box.close()
+                outbox.close()
+            } else {
+                // 连上后第一条固定报当前昼夜，再放出排队中的命令（例如早到的 iAP2 隧道握手）
+                val init = Plist.encode(linkedMapOf<String, Any?>("type" to "setNightMode", "params" to mapOf("nightMode" to night)))
+                writeCommand(f, o, init)
+                thread("airplay-send") { sendLoop(outbox, f, o) }
             }
-            thread("airplay-send") { sendLoop(box, f, o) }
-            command("setNightMode", mapOf("nightMode" to night))
             try {
                 val input = c.getInputStream()
                 val box = Replies()
@@ -515,6 +536,66 @@ class AirPlay(
             }
         }
 
+        private fun onModesChanged(params: Map<*, *>) {
+            synchronized(modeLock) {
+                val states = params["appStates"] as? List<*>
+                if (states != null) for (x in states) {
+                    val m = x as? Map<*, *> ?: continue
+                    val id = (m["appStateID"] as? Number)?.toInt() ?: continue
+                    when (id) {
+                        2 -> (m["entity"] as? Number)?.toInt()?.let { callActive = it != 0 }
+                        1 -> (m["speechMode"] as? Number)?.toInt()?.let { speechActive = it > 0 }
+                    }
+                }
+                val resources = params["resources"] as? List<*>
+                if (resources != null) for (x in resources) {
+                    val m = x as? Map<*, *> ?: continue
+                    if ((m["resourceID"] as? Number)?.toInt() == 2) {
+                        (m["entity"] as? Number)?.toInt()?.let { audioOwner = it }
+                    }
+                }
+            }
+        }
+
+        fun takeMainAudio(): Boolean {
+            synchronized(modeLock) {
+                if (ended || callActive || speechActive || audioTaken) return false
+                audioTaken = true
+                lastUntakeAt = 0L
+            }
+            command(
+                "changeModes",
+                mapOf(
+                    "resources" to listOf(
+                        linkedMapOf<String, Any?>(
+                            "resourceID" to 2,
+                            "transferType" to 1,
+                            "transferPriority" to 500,
+                            "takeConstraint" to 1000,
+                            "borrowConstraint" to 100,
+                        ),
+                    ),
+                ),
+            )
+            return true
+        }
+
+        fun releaseMainAudio(force: Boolean): Boolean {
+            synchronized(modeLock) {
+                if (ended || callActive || speechActive) return false
+                if (!force && !audioTaken && audioOwner != 2) return false
+                val now = System.nanoTime()
+                if (lastUntakeAt != 0L && now - lastUntakeAt < 1_000_000_000L) return false
+                audioTaken = false
+                lastUntakeAt = now
+            }
+            command(
+                "changeModes",
+                mapOf("resources" to listOf(linkedMapOf<String, Any?>("resourceID" to 2, "transferType" to 2))),
+            )
+            return true
+        }
+
         fun command(type: String, params: Map<String, Any?>?) {
             val p = linkedMapOf<String, Any?>("type" to type)
             if (params != null) p["params"] = params
@@ -524,13 +605,18 @@ class AirPlay(
         fun hid(uid: String, report: ByteArray) = post(Plist.encode(linkedMapOf("type" to "hidSendReport", "uuid" to uid, "hidReport" to report)))
 
         private fun post(body: ByteArray) {
-            val box = outbox ?: return
+            if (ended) return
             // 队列满了说明手机很久没有收事件通道上的东西：这个会话已经没法用了
-            if (!box.command(body)) end("事件通道堵住了")
+            if (!outbox.command(body)) end("事件通道堵住了")
         }
 
         fun touch(report: ByteArray) {
-            outbox?.touch(report)
+            if (!ended) outbox.touch(report)
+        }
+
+        private fun writeCommand(f: Frames, o: OutputStream, body: ByteArray) {
+            val head = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ${body.size}\r\nCSeq: ${++cseq}\r\n\r\n".toByteArray(Charsets.US_ASCII)
+            f.write(o, head + body, 0, head.size + body.size)
         }
 
         /** 发送线程：队列里有东西就取出来发。 */
@@ -550,8 +636,7 @@ class AirPlay(
                     System.arraycopy(report, 0, touchMsg, n + touchAt, 12)
                     f.write(o, touchMsg, 0, n + touchBody.size)
                 } else {
-                    val head = "POST /command RTSP/1.0\r\nContent-Type: $PLIST\r\nContent-Length: ${x.size}\r\nCSeq: ${++cseq}\r\n\r\n".toByteArray(Charsets.US_ASCII)
-                    f.write(o, head + x, 0, head.size + x.size)
+                    writeCommand(f, o, x)
                 }
             }
         }

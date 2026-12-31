@@ -239,6 +239,30 @@ class LyricsTest {
     }
 
     @Test
+    fun blankAlbumInPlaceLyricsKeepTheRealSongAndArtist() {
+        assertFalse(l.track("晴天", "周杰伦", "", 269_000))
+        assertTrue(l.track("故事的小黄花", "周杰伦", "", 269_000))
+        assertEquals("晴天", l.song); assertEquals("周杰伦", l.artist); assertEquals("", l.album)
+        assertTrue(l.track("从出生那年就飘着", "周杰伦", "", 269_000))
+        assertEquals("晴天", l.song); assertEquals("周杰伦", l.artist); assertEquals("", l.album)
+    }
+
+    @Test
+    fun asciiHyphenArtistSplitsIntoSongAndSinger() {
+        assertFalse(l.track("故事的小黄花", "晴天 - 周杰伦", "", 269_000))
+        assertTrue(l.track("从出生那年就飘着", "晴天 - 周杰伦", "", 269_000))
+        assertEquals("晴天", l.song); assertEquals("周杰伦", l.artist); assertEquals("", l.album)
+    }
+
+    @Test
+    fun manyPartialFramesDoNotEvictTheRealTrack() {
+        assertFalse(l.track("桃花庵", "音阙诗听", "听", 182_000))
+        for (i in 1..5) l.track("过渡$i", "", "", 182_000)
+        assertTrue(l.track("酒醒后月下听禅", "桃花庵", "音阙诗听", 182_000))
+        assertEquals("桃花庵", l.song); assertEquals("音阙诗听", l.artist); assertEquals("听", l.album)
+    }
+
+    @Test
     fun ordinarySongsAreNeverLyrics() {
         for (i in 1..5) for (repeat in 1..2) assertFalse(l.track("歌$i", "歌手", "专辑", 200_000L + i))
         // 没有歌手、什么都没有
